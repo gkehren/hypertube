@@ -71,6 +71,10 @@ export component MainWindow inherits Window {
 
 	in property <string> version-text;
 	in property <string> startup-state;
+	// Short-lived results of user actions. They cover the periodic state text
+	// for a few seconds instead of being overwritten by it.
+	in-out property <string> notice;
+	in-out property <string> details-notice;
 	in-out property <int> sidebar-width: 240;
 	in-out property <int> bottom-panel-height: 300;
 	in property <bool> sidebar-collapsed: false;
@@ -155,6 +159,19 @@ export component MainWindow inherits Window {
 
 	background: ThemeTokens.background;
 	forward-focus: main-scope;
+
+	notice-timer := Timer {
+		interval: 5s;
+		running: root.notice != "";
+		triggered => { root.notice = ""; }
+	}
+	details-notice-timer := Timer {
+		interval: 5s;
+		running: root.details-notice != "";
+		triggered => { root.details-notice = ""; }
+	}
+	changed notice => { if (root.notice != "") { notice-timer.restart(); } }
+	changed details-notice => { if (root.details-notice != "") { details-notice-timer.restart(); } }
 
 	changed selected-theme => { ThemeTokens.apply-theme(root.selected-theme); }
 	changed width => {
@@ -361,7 +378,7 @@ export component MainWindow inherits Window {
 			}
 
 			HorizontalBox {
-				Text { text: root.startup-state; color: ThemeTokens.muted-foreground; }
+				Text { text: root.notice != "" ? root.notice : root.startup-state; color: ThemeTokens.muted-foreground; }
 				Rectangle { }
 				Text { text: root.version-text; color: ThemeTokens.muted-foreground; }
 			}
@@ -414,7 +431,7 @@ export component MainWindow inherits Window {
 				height: root.details-collapsed ? 0px : min(root.bottom-panel-height * 1px, root.maximum-details-height * 1px);
 				visible: !root.details-collapsed;
 				selected-tab: root.selected-details-tab;
-				message: root.details-message;
+				message: root.details-notice != "" ? root.details-notice : root.details-message;
 				name: root.selected-torrent-name;
 				state-label: root.selected-torrent-state;
 				progress-label: root.selected-torrent-progress;

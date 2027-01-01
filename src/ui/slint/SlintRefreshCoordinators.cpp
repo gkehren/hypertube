@@ -114,6 +114,7 @@ void DetailsRefreshCoordinator::reset()
 	lastRefresh_ = {};
 	lastRevision_ = 0;
 	lastTorrentId_.clear();
+	shownLimits_.reset();
 	lastTab_ = -1;
 }
 
@@ -126,6 +127,8 @@ void DetailsRefreshCoordinator::clearSelection()
 void DetailsRefreshCoordinator::clearDetailsContentPreservingSelection(
 	const std::string &id, const std::string &name, const std::string &message)
 {
+	lastTorrentId_.clear();
+	shownLimits_.reset();
 	window_.set_selected_torrent_id(SlintUi::toSharedTorrentId(id));
 	window_.set_selected_torrent_name(SlintUi::toSharedString(name));
 	window_.set_selected_torrent_state(slint::SharedString());
@@ -237,14 +240,22 @@ void DetailsRefreshCoordinator::refresh(AppTab activeTab)
 	if (const auto settings = detailsPresenter_.buildSettings())
 	{
 		window_.set_selected_sequential_download(settings->sequentialDownload);
-		window_.set_selected_download_limit(SlintUi::toSharedString(std::to_string(settings->downloadLimitBytes)));
-		window_.set_selected_upload_limit(SlintUi::toSharedString(std::to_string(settings->uploadLimitBytes)));
+		// These fields are editable: write them only when the limits change, or
+		// the periodic refresh erases what the user is typing.
+		const std::pair limits{settings->downloadLimitBytes, settings->uploadLimitBytes};
+		if (shownLimits_ != limits)
+		{
+			window_.set_selected_download_limit(SlintUi::toSharedString(std::to_string(limits.first)));
+			window_.set_selected_upload_limit(SlintUi::toSharedString(std::to_string(limits.second)));
+			shownLimits_ = limits;
+		}
 	}
 	else
 	{
 		window_.set_selected_sequential_download(false);
 		window_.set_selected_download_limit(slint::SharedString());
 		window_.set_selected_upload_limit(slint::SharedString());
+		shownLimits_.reset();
 	}
 	const auto availabilityText = Presentation::availabilityMessage(availability);
 	window_.set_details_message(availabilityText.empty()
@@ -258,18 +269,14 @@ void DetailsRefreshCoordinator::refresh(AppTab activeTab)
 		if (changed && selectedTab_ == 2) model_.updatePeers(section.peers);
 		if (changed && selectedTab_ == 3) model_.updateTrackers(section.trackers);
 		lastRevision_ = section.revision;
-		lastTorrentId_ = selectedRow->id;
-		lastTab_ = selectedTab_;
 		if (!section.message.empty()) window_.set_details_message(SlintUi::toSharedString(section.message));
 		else if (section.state == Presentation::DetailsState::Loading) window_.set_details_message(slint::SharedString("Loading details..."));
 		else if (section.files.empty() && section.peers.empty() && section.trackers.empty()) window_.set_details_message(slint::SharedString("No details available"));
 	}
 	else if (selectedTab_ == 4)
-	{
-		lastTorrentId_ = selectedRow->id;
-		lastTab_ = selectedTab_;
 		window_.set_details_message(slint::SharedString("Settings ready"));
-	}
+	lastTorrentId_ = selectedRow->id;
+	lastTab_ = selectedTab_;
 }
 
 NotificationController::NotificationController(Utils::SystemUtils::SystemOpener &opener,
@@ -282,14 +289,12 @@ void NotificationController::drain()
 {
 	for (const auto &operation : opener_.drainResults())
 	{
-		message_ = operation.result ? (operation.kind == Utils::SystemUtils::OpenOperationKind::Explorer
+		const std::string message = operation.result ? (operation.kind == Utils::SystemUtils::OpenOperationKind::Explorer
 			? "Folder opened successfully" : "Preview opened successfully") : operation.result.message;
-		targetsDetails_ = !presenter_.selectedId().empty();
-		deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+		if (presenter_.selectedId().empty())
+			window_.set_notice(SlintUi::toSharedString(message));
+		else
+			window_.set_details_notice(SlintUi::toSharedString(message));
 	}
-	if (message_.empty()) return;
-	if (std::chrono::steady_clock::now() >= deadline_) { message_.clear(); return; }
-	if (targetsDetails_) window_.set_details_message(SlintUi::toSharedString(message_));
-	else window_.set_startup_state(SlintUi::toSharedString(message_));
 }
 } // namespace SlintUi

@@ -70,6 +70,9 @@ public:
 
 	void saveTorrents(const std::vector<PersistedTorrent> &torrents);
 	Result loadTorrents(const std::string &path, std::vector<TorrentConfigData> &outTorrents);
+	// Move an unreadable torrent list and its backup aside so that the next
+	// save cannot overwrite them.
+	Result quarantineTorrents(const std::string &path);
 
 	// Favorites and search history
 	void saveFavoritesAndHistory(const std::vector<TorrentSearchResult> &favorites, const std::vector<std::string> &searchHistory);

@@ -1,7 +1,10 @@
 #include <gtest/gtest.h>
 
 #include "DetailsModelAdapter.hpp"
+#include "DialogService.hpp"
+#include "SlintControllerFacades.hpp"
 #include "SlintRefreshCoordinators.hpp"
+#include "presentation/TorrentAddController.hpp"
 #include "presentation/TorrentListPresenter.hpp"
 
 #include <chrono>
@@ -66,5 +69,121 @@ TEST(SlintControllerTest, RowCallbackSelectsTorrentAndPublishesDetails)
 
 	std::error_code error;
 	std::filesystem::remove_all(directory, error);
+}
+
+std::string text(const slint::SharedString &value)
+{
+	return std::string(value.begin(), value.end());
+}
+
+// A running coordinator with one selected torrent.
+struct DetailsFixture
+{
+	DetailsFixture()
+	{
+		std::filesystem::create_directories(directory / "downloads");
+		std::string content = "d4:infod6:lengthi1e4:name7:fixture12:piece lengthi16384e6:pieces20:";
+		content.append(20, '\0');
+		content += "ee";
+		{
+			std::ofstream file(directory / "fixture.torrent", std::ios::binary);
+			file.write(content.data(), static_cast<std::streamsize>(content.size()));
+		}
+		EXPECT_TRUE(manager.addTorrent((directory / "fixture.torrent").string(), (directory / "downloads").string()));
+		manager.refreshStatusCache();
+		rows = torrentPresenter.buildRows();
+		torrentPresenter.setSelectedId(rows.front().id);
+		coordinator.refresh(AppTab::Torrents);
+	}
+	~DetailsFixture()
+	{
+		std::error_code error;
+		std::filesystem::remove_all(directory, error);
+	}
+	void waitForNextRefresh()
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(550));
+		coordinator.refresh(AppTab::Torrents);
+	}
+
+	std::filesystem::path directory = std::filesystem::temp_directory_path() / ("hypertube-slint-details-"
+		+ std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+	TorrentManager manager;
+	Presentation::TorrentListPresenter torrentPresenter{manager};
+	Utils::SystemUtils::SystemOpener opener;
+	Presentation::TorrentDetailsPresenter detailsPresenter{manager, opener};
+	std::vector<Presentation::TorrentRowDto> rows;
+	slint::ComponentHandle<MainWindow> window = MainWindow::create();
+	DetailsModelAdapter detailsModel;
+	int selectedTab = 4;
+	SlintUi::DetailsRefreshCoordinator coordinator{torrentPresenter, detailsPresenter, detailsModel,
+		*window, selectedTab, rows};
+	SlintUi::DetailsUiController controller{detailsPresenter, *window,
+		[this] { coordinator.refresh(AppTab::Torrents); }, selectedTab, [this] { coordinator.reset(); }, {}};
+};
+
+TEST(SlintControllerTest, RefreshKeepsTheSpeedLimitBeingTyped)
+{
+	DetailsFixture fixture;
+	fixture.window->set_selected_download_limit(slint::SharedString("1234"));
+	fixture.waitForNextRefresh();
+	EXPECT_EQ(text(fixture.window->get_selected_download_limit()), "1234");
+
+	// A limit changed elsewhere is still shown.
+	ASSERT_TRUE(fixture.detailsPresenter.setSpeedLimits(5000, 0));
+	fixture.waitForNextRefresh();
+	EXPECT_EQ(text(fixture.window->get_selected_download_limit()), "5000");
+}
+
+TEST(SlintControllerTest, RefreshKeepsActionResultsVisible)
+{
+	DetailsFixture fixture;
+	fixture.controller.setSpeedLimits("not a number", "0");
+	const auto error = text(fixture.window->get_details_notice());
+	EXPECT_FALSE(error.empty());
+	fixture.waitForNextRefresh();
+	EXPECT_EQ(text(fixture.window->get_details_notice()), error);
+
+	auto categories = std::make_shared<slint::VectorModel<CategoryRow>>();
+	SlintModelAdapter model;
+	bool dirty = true;
+	SlintUi::TorrentRefreshCoordinator torrents(fixture.manager, fixture.torrentPresenter, model, categories,
+		*fixture.window, dirty, fixture.rows);
+	std::string pendingRemove = fixture.rows.front().id;
+	auto sort = Presentation::TorrentSortField::Queue;
+	bool ascending = true;
+	SlintUi::TorrentUiController controller(fixture.torrentPresenter, *fixture.window, fixture.detailsPresenter,
+		[&] { torrents.refresh(AppTab::Torrents); }, {}, sort, ascending, dirty, pendingRemove);
+	controller.confirmRemove(RemovalMode::KeepFiles);
+	EXPECT_EQ(text(fixture.window->get_notice()), "Torrent removed");
+}
+
+class UnusedDialogService : public DialogService
+{
+public:
+	DialogSelection openTorrentFile() override { return {}; }
+	DialogSelection selectDirectory() override { return {}; }
+};
+
+TEST(SlintControllerTest, ExternalItemsWaitForConfirmationInTheAddDialog)
+{
+	App app;
+	auto window = MainWindow::create();
+	TorrentAddController addController;
+	Presentation::PreferencesController preferences(app.torrentManager(), app.searchEngine(), app.settingsConfigManager());
+	Presentation::SearchPresenter search(app.searchEngine());
+	UnusedDialogService dialogs;
+	SlintUi::DialogCoordinator coordinator(app, addController, preferences, search, dialogs, *window, [] {});
+
+	const std::string magnet = "magnet:?xt=urn:btih:1111222233334444555566667777888899990000";
+	coordinator.openExternalItem(magnet);
+	EXPECT_TRUE(window->get_add_dialog_open());
+	EXPECT_EQ(text(window->get_add_magnet_uri()), magnet);
+	EXPECT_TRUE(text(window->get_add_file_path()).empty());
+
+	coordinator.openExternalItem("/tmp/file.torrent");
+	EXPECT_EQ(text(window->get_add_file_path()), "/tmp/file.torrent");
+	EXPECT_TRUE(text(window->get_add_magnet_uri()).empty());
+	EXPECT_TRUE(app.torrentManager().getTorrentSnapshot().empty());
 }
 } // namespace

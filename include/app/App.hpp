@@ -23,7 +23,8 @@ public:
 private:
 	ConfigManager torrentsConfigManager_;
 	ConfigManager settingsConfigManager_;
-	TorrentManager torrentManager_;
+	// The network starts once initialize() has applied the saved settings.
+	TorrentManager torrentManager_{TorrentManager::NetworkStart::Deferred};
 	SearchEngine searchEngine_;
 	Utils::SystemUtils::SystemOpener systemOpener_;
 	bool initialized_ = false;

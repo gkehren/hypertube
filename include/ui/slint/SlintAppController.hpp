@@ -22,7 +22,11 @@
 
 #include <chrono>
 #include <cstdint>
+#include <deque>
+#include <functional>
 #include <memory>
+#include <optional>
+#include <string>
 #include <vector>
 
 class SlintAppController
@@ -35,9 +39,16 @@ public:
 	void start();
 	Result stop();
 
+	// Items received from the command line. Each one opens the add dialog.
+	void queueExternalItems(const std::vector<std::string> &items);
+	// Polled on the UI thread for items sent by other instances.
+	using ExternalItemSource = std::function<std::optional<std::vector<std::string>>()>;
+	void setExternalItemSource(ExternalItemSource source) { externalItemSource_ = std::move(source); }
+
 private:
 	void refresh();
 	void autosave();
+	void showNextExternalItem();
 	void applyUiState(const Presentation::UiStateSnapshot &state);
 	void refreshCredentialIndicators();
 	static Presentation::UiStateSnapshot uiStateFrom(const PreferencesSettings &preferences);
@@ -73,6 +84,9 @@ private:
 	std::unique_ptr<SlintUi::NotificationController> notificationController_;
 	slint::Timer refreshTimer;
 	slint::Timer autosaveTimer;
+	slint::Timer externalItemTimer_;
+	ExternalItemSource externalItemSource_;
+	std::deque<std::string> externalItems_;
 	bool started = false;
 	bool searchFocusRequest_ = false;
 	bool torrentViewDirty_ = true;

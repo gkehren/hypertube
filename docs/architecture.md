@@ -59,9 +59,10 @@ configuration, proxy configuration, alert polling, and cached status.
 ### SearchEngine
 
 `SearchEngine` owns provider registration, active-provider selection, HTTP
-search, pagination, cancellation, history, favorites, retries, fallback, and a
-bounded in-memory cache. Search requests validate TLS peers and hosts, encode
-query parameters, and expose cancellation to the cURL progress callback.
+search, pagination, cancellation, history, favorites, retries, and a bounded
+in-memory cache. A failing provider is reported, never replaced by another one.
+Search requests validate TLS peers and hosts, encode query parameters, and
+expose cancellation to the cURL progress callback.
 
 ### ConfigManager
 

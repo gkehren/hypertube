@@ -87,6 +87,13 @@ TEST(StringUtilsTest, FormatMagnetUriBasic) {
     EXPECT_TRUE(magnet.find("&tr=udp://tracker.openbittorrent.com:80") != std::string::npos);
 }
 
+TEST(StringUtilsTest, FormatMagnetUriUsesMultihashForV2) {
+    const std::string infoHash(64, 'a');
+    const std::string magnet = Utils::formatMagnetUri(infoHash, "");
+
+    EXPECT_EQ(magnet.find("magnet:?xt=urn:btmh:1220" + infoHash + "&"), 0u);
+}
+
 TEST(StringUtilsTest, FormatMagnetUriEmptyName) {
     std::string infoHash = "1234567890abcdef1234567890abcdef12345678";
     std::string name = "";

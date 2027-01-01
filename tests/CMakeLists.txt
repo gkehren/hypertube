@@ -15,6 +15,7 @@ add_executable(unit_tests
     test_string_utils.cpp
 	test_torrent_add_flow.cpp
     test_system_utils.cpp
+    test_single_instance.cpp
     test_presentation.cpp
     test_preferences_controller.cpp
     test_logger.cpp
@@ -47,6 +48,7 @@ add_executable(slint_model_tests
 
 add_executable(slint_controller_tests
 	test_slint_controller.cpp
+	"${CMAKE_SOURCE_DIR}/src/ui/slint/SlintControllerFacades.cpp"
 	"${CMAKE_SOURCE_DIR}/src/ui/slint/SlintRefreshCoordinators.cpp"
 	"${CMAKE_SOURCE_DIR}/src/ui/slint/SlintModelAdapter.cpp"
 	"${CMAKE_SOURCE_DIR}/src/ui/slint/SearchModelAdapter.cpp"
@@ -63,6 +65,7 @@ target_include_directories(slint_controller_tests PRIVATE
 
 target_link_libraries(slint_controller_tests PRIVATE
 	gtest_main
+	hypertube_app
 	hypertube_presentation
 	hypertube_search
 	hypertube_torrent

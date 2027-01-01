@@ -50,11 +50,88 @@ Result validateAddPaths(std::string &savePath, const std::string *torrentPath = 
 	return Result::Success();
 }
 
+bool isSameTorrent(const lt::info_hash_t &left, const lt::info_hash_t &right)
+{
+	return (left.has_v1() && right.has_v1() && left.v1 == right.v1)
+		|| (left.has_v2() && right.has_v2() && left.v2 == right.v2);
+}
+
+// Identify a persisted entry without adding it to the session. The result is
+// empty when none of its sources can be read.
+lt::info_hash_t persistedIdentity(const PersistedTorrent &torrent)
+{
+	lt::error_code error;
+	if (!torrent.resumeData.empty())
+	{
+		const auto params = lt::read_resume_data(torrent.resumeData, error);
+		if (!error)
+			return params.info_hashes;
+	}
+	if (!torrent.magnetUri.empty())
+	{
+		error.clear();
+		const auto params = lt::parse_magnet_uri(torrent.magnetUri, error);
+		if (!error)
+			return params.info_hashes;
+	}
+	if (!torrent.torrentFilePath.empty())
+	{
+		try
+		{
+			return lt::torrent_info(torrent.torrentFilePath).info_hashes();
+		}
+		catch (const std::exception &) {}
+	}
+	return {};
+}
+
+// Resume data written by older versions does not embed the metadata. Without
+// it a restored torrent has to fetch it from peers again, even when complete.
+void attachMetadataFromSource(lt::add_torrent_params &params, const std::string &torrentPath)
+{
+	if (params.ti || torrentPath.empty())
+		return;
+	std::error_code error;
+	if (!std::filesystem::is_regular_file(torrentPath, error))
+		return;
+	try
+	{
+		auto metadata = std::make_shared<lt::torrent_info>(torrentPath);
+		if (isSameTorrent(metadata->info_hashes(), params.info_hashes))
+			params.ti = std::move(metadata);
+	}
+	catch (const std::exception &e)
+	{
+		Utils::Logger::warning("torrent", "Unable to reload torrent metadata: " + std::string(e.what()));
+	}
+}
+
 std::size_t detailSectionIndex(TorrentDetailSection section)
 {
 	return static_cast<std::size_t>(section);
 }
 
+// Events kept between two drains. The oldest ones are dropped first.
+constexpr std::size_t maxQueuedEvents = 1000;
+
+lt::settings_pack initialSettings(TorrentManager::NetworkStart networkStart)
+{
+	lt::settings_pack settings;
+	// Status alerts carry completion and metadata events, which the default
+	// error-only mask never delivers.
+	settings.set_int(lt::settings_pack::alert_mask, lt::alert_category::error | lt::alert_category::status);
+	if (networkStart == TorrentManager::NetworkStart::Deferred)
+	{
+		settings.set_str(lt::settings_pack::listen_interfaces, "");
+		settings.set_bool(lt::settings_pack::enable_dht, false);
+		settings.set_bool(lt::settings_pack::enable_lsd, false);
+		settings.set_bool(lt::settings_pack::enable_upnp, false);
+		settings.set_bool(lt::settings_pack::enable_natpmp, false);
+	}
+	return settings;
+}
+
+// An event without a message is not worth reporting.
 TorrentEvent makeTorrentEvent(lt::alert *alert)
 {
 	TorrentEvent event;
@@ -129,7 +206,7 @@ TorrentEvent makeTorrentEvent(lt::alert *alert)
 		event.message = "DHT bootstrap complete";
 		event.severity = Utils::LogLevel::Info;
 	}
-	else
+	else if (alert->category() & lt::alert_category::error)
 	{
 		event.category = "torrent";
 		event.message = alert->message();
@@ -169,6 +246,7 @@ Result TorrentManager::addTorrent(const std::string &torrentPath, const std::str
 				torrentDisplayNames.emplace(hash, params.ti->name());
 			if (inserted)
 				++torrentCollectionRevision;
+			forgetUnrestoredTorrentLocked(hash);
 		}
 
 		std::cout << "Added torrent from file: " << handle.status().name << std::endl;
@@ -216,6 +294,7 @@ Result TorrentManager::addMagnetTorrent(const std::string &magnetUri, const std:
 				torrentDisplayNames.emplace(hash, params.name);
 			if (inserted)
 				++torrentCollectionRevision;
+			forgetUnrestoredTorrentLocked(hash);
 		}
 
 		std::cout << "Added magnet torrent: " << handle.status().name << std::endl;
@@ -244,6 +323,7 @@ void TorrentManager::addTorrentsFromConfig(const std::vector<TorrentConfigData> 
 				if (!data.savePath.empty())
 					params.save_path = Utils::AppPaths::expandUserPath(data.savePath).string();
 				params.flags |= lt::torrent_flags::duplicate_is_error;
+				attachMetadataFromSource(params, data.torrentFilePath);
 				lt::torrent_handle handle = session.add_torrent(params);
 				const lt::info_hash_t hash = handle.info_hashes();
 				{
@@ -263,15 +343,38 @@ void TorrentManager::addTorrentsFromConfig(const std::vector<TorrentConfigData> 
 			}
 		}
 		// Try to add from file if path exists
-		if (!data.torrentFilePath.empty() && std::filesystem::exists(data.torrentFilePath))
-		{
-			this->addTorrent(data.torrentFilePath, data.savePath);
-		}
+		std::error_code error;
+		Result restored = Result::Failure("No usable torrent source", ResultCode::NotFound);
+		if (!data.torrentFilePath.empty() && std::filesystem::exists(data.torrentFilePath, error))
+			restored = this->addTorrent(data.torrentFilePath, data.savePath);
 		else if (!data.magnetUri.empty())
-		{
-			this->addMagnetTorrent(data.magnetUri, data.savePath);
-		}
+			restored = this->addMagnetTorrent(data.magnetUri, data.savePath);
+		if (!restored)
+			keepUnrestoredTorrent({data.magnetUri, data.savePath, data.torrentFilePath, data.resumeData}, restored.message);
 	}
+}
+
+void TorrentManager::keepUnrestoredTorrent(PersistedTorrent torrent, const std::string &reason)
+{
+	const lt::info_hash_t identity = persistedIdentity(torrent);
+	{
+		std::lock_guard<std::mutex> lock(stateMutex);
+		for (const auto &[hash, _] : torrents)
+		{
+			// A duplicate entry is already represented by the active torrent.
+			if (isSameTorrent(hash, identity))
+				return;
+		}
+		unrestoredTorrents.push_back({identity, std::move(torrent)});
+	}
+	Utils::Logger::error("torrent", "Unable to restore a saved torrent; it is kept and will be retried at the next start: " + reason);
+}
+
+void TorrentManager::forgetUnrestoredTorrentLocked(const lt::info_hash_t &hash)
+{
+	std::erase_if(unrestoredTorrents, [&hash](const UnrestoredTorrent &entry) {
+		return isSameTorrent(entry.identity, hash);
+	});
 }
 
 Result TorrentManager::removeTorrent(const lt::info_hash_t &hash, TorrentRemovalMode removeMode)
@@ -354,6 +457,8 @@ Result TorrentManager::executeCommand(const lt::info_hash_t &hash, TorrentComman
 		switch (command)
 		{
 		case TorrentCommand::Pause:
+			// libtorrent resumes auto-managed torrents when a queue slot is free.
+			handle.unset_flags(lt::torrent_flags::auto_managed);
 			handle.set_flags(lt::torrent_flags::paused);
 			break;
 		case TorrentCommand::Resume:
@@ -429,7 +534,7 @@ Result TorrentManager::getPersistenceSnapshot(std::vector<ManagedTorrent> &snaps
 				continue;
 			try
 			{
-				torrent.handle.save_resume_data();
+				torrent.handle.save_resume_data(lt::torrent_handle::save_info_dict);
 				pendingResumeHashes_.insert(torrent.hash);
 			}
 			catch (const std::exception &e)
@@ -485,6 +590,10 @@ std::vector<PersistedTorrent> TorrentManager::toPersistedTorrents(const std::vec
 	{
 		result.push_back(toPersistedTorrent(torrent));
 	}
+	// Entries that could not be restored must survive the next save.
+	std::lock_guard<std::mutex> lock(stateMutex);
+	for (const auto &entry : unrestoredTorrents)
+		result.push_back(entry.torrent);
 	return result;
 }
 
@@ -530,9 +639,26 @@ std::optional<PersistenceSnapshotResult> TorrentManager::pollPersistenceSnapshot
 std::vector<TorrentEvent> TorrentManager::drainEvents()
 {
 	std::lock_guard<std::mutex> lock(alertMutex_);
-	std::vector<TorrentEvent> events = std::move(eventsQueue_);
+	std::vector<TorrentEvent> events(std::make_move_iterator(eventsQueue_.begin()),
+		std::make_move_iterator(eventsQueue_.end()));
 	eventsQueue_.clear();
 	return events;
+}
+
+lt::info_hash_t TorrentManager::managedHash(const lt::torrent_handle &handle) const
+{
+	// A hybrid magnet is registered under its v1 hash, and its handle gains the
+	// v2 hash once the metadata arrives. Callers need the registered hash.
+	const lt::info_hash_t current = handle.info_hashes();
+	std::lock_guard<std::mutex> lock(stateMutex);
+	if (torrents.find(current) != torrents.end())
+		return current;
+	for (const auto &[hash, managed] : torrents)
+	{
+		if (managed == handle)
+			return hash;
+	}
+	return current;
 }
 
 void TorrentManager::alertWorkerLoop()
@@ -553,14 +679,14 @@ void TorrentManager::alertWorkerLoop()
 
 			if (auto *saved = lt::alert_cast<lt::save_resume_data_alert>(alert))
 			{
-				const lt::info_hash_t hash = saved->handle.info_hashes();
+				const lt::info_hash_t hash = managedHash(saved->handle);
 				resumeDataStore_[hash] = lt::write_resume_data_buf(saved->params);
 				pendingResumeHashes_.erase(hash);
 				alertCv_.notify_all();
 			}
 			else if (auto *failed = lt::alert_cast<lt::save_resume_data_failed_alert>(alert))
 			{
-				const lt::info_hash_t hash = failed->handle.info_hashes();
+				const lt::info_hash_t hash = managedHash(failed->handle);
 				pendingResumeHashes_.erase(hash);
 				alertCv_.notify_all();
 				Utils::Logger::warning("torrent", "Unable to save fast-resume data: " + failed->error.message());
@@ -568,7 +694,7 @@ void TorrentManager::alertWorkerLoop()
 
 			if (auto *metadata = lt::alert_cast<lt::metadata_received_alert>(alert))
 			{
-				const auto hash = metadata->handle.info_hashes();
+				const auto hash = managedHash(metadata->handle);
 				if (metadata->handle.is_valid())
 				{
 					try
@@ -585,6 +711,12 @@ void TorrentManager::alertWorkerLoop()
 			}
 
 			TorrentEvent event = makeTorrentEvent(alert);
+			if (event.message.empty())
+				continue;
+			if (auto *torrentAlert = dynamic_cast<lt::torrent_alert *>(alert); event.hash && torrentAlert)
+				event.hash = managedHash(torrentAlert->handle);
+			if (eventsQueue_.size() >= maxQueuedEvents)
+				eventsQueue_.pop_front();
 			eventsQueue_.push_back(std::move(event));
 		}
 	}
@@ -621,6 +753,21 @@ void TorrentManager::configureDiscovery(bool enableDht, bool enableUpnp, bool en
 	settings.set_bool(lt::settings_pack::enable_upnp, enableUpnp);
 	settings.set_bool(lt::settings_pack::enable_natpmp, enableNatPmp);
 	session.apply_settings(settings);
+}
+
+void TorrentManager::startNetwork()
+{
+	const lt::settings_pack defaults = lt::default_settings();
+	lt::settings_pack settings;
+	settings.set_str(lt::settings_pack::listen_interfaces, defaults.get_str(lt::settings_pack::listen_interfaces));
+	settings.set_bool(lt::settings_pack::enable_lsd, defaults.get_bool(lt::settings_pack::enable_lsd));
+	session.apply_settings(settings);
+	session.resume();
+}
+
+bool TorrentManager::isNetworkActive() const
+{
+	return !session.is_paused() && session.is_listening();
 }
 
 std::optional<lt::torrent_status> TorrentManager::getCachedStatus(const lt::info_hash_t &hash) const
@@ -700,8 +847,15 @@ void TorrentManager::refreshStatusCache()
 
 void TorrentManager::requestStatusRefresh()
 {
-	if (!shouldRefreshCache() || statusRefreshPending.exchange(true))
+	if (!shouldRefreshCache())
 		return;
+	{
+		// Publish the request under the worker's mutex. Otherwise it can land
+		// between the worker's check and its wait, and the wakeup is lost.
+		std::lock_guard<std::mutex> lock(statusWorkerMutex);
+		if (statusRefreshPending.exchange(true))
+			return;
+	}
 	statusWorkerCv.notify_one();
 }
 
@@ -971,8 +1125,14 @@ void TorrentManager::setProxyConfig(const std::string &hostname, int port, const
 	settings.set_int(lt::settings_pack::proxy_type, libtorrentProxyType);
 	session.apply_settings(settings);
 }
-TorrentManager::TorrentManager()
+
+TorrentManager::TorrentManager(NetworkStart networkStart)
+	: session(lt::session_params(initialSettings(networkStart)))
 {
+	// A paused session neither connects nor announces. Closing the sockets is
+	// not enough: libtorrent opens one as soon as a proxy is configured.
+	if (networkStart == NetworkStart::Deferred)
+		session.pause();
 	alertWorker_ = std::thread(&TorrentManager::alertWorkerLoop, this);
 	statusWorker = std::thread(&TorrentManager::statusWorkerLoop, this);
 	detailWorker = std::thread(&TorrentManager::detailWorkerLoop, this);
@@ -982,12 +1142,18 @@ TorrentManager::~TorrentManager()
 {
 	shuttingDown_.store(true);
 
-	stopStatusWorker = true;
+	{
+		std::lock_guard<std::mutex> lock(statusWorkerMutex);
+		stopStatusWorker = true;
+	}
 	statusWorkerCv.notify_all();
 	if (statusWorker.joinable())
 		statusWorker.join();
 
-	stopDetailWorker = true;
+	{
+		std::lock_guard<std::mutex> lock(detailMutex);
+		stopDetailWorker = true;
+	}
 	detailCv.notify_all();
 	if (detailWorker.joinable())
 		detailWorker.join();

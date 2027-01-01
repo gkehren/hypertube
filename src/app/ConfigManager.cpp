@@ -7,8 +7,10 @@
 #include <iostream>
 #include <cstdlib>
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <system_error>
+#include <type_traits>
 #include <unordered_map>
 
 namespace
@@ -54,6 +56,30 @@ bool decodeHex(const std::string &encoded, std::vector<char> &data)
 	return true;
 }
 
+bool hasCompatibleType(const json &value, const json &reference)
+{
+	return value.type() == reference.type() || (value.is_number() && reference.is_number());
+}
+
+// Read an optional field, leaving the destination unchanged when the stored
+// value has an unexpected type.
+template <typename T>
+void readField(const json &source, const char *key, T &destination)
+{
+	const auto field = source.find(key);
+	if (field == source.end())
+		return;
+	if constexpr (std::is_same_v<T, std::string>)
+	{
+		if (field->is_string())
+			destination = field->template get<std::string>();
+	}
+	else if (field->is_number())
+		destination = field->template get<T>();
+}
+
+// Fill missing values, and replace values whose type cannot be used. Unknown
+// keys and valid user values are preserved.
 void applyMissingDefaults(json &target, const json &defaults)
 {
 	if (!target.is_object() || !defaults.is_object())
@@ -62,6 +88,11 @@ void applyMissingDefaults(json &target, const json &defaults)
 	{
 		if (!target.contains(key))
 			target[key] = value;
+		else if (!hasCompatibleType(target[key], value))
+		{
+			Utils::Logger::warning("config", "Setting '" + key + "' has an invalid type; using its default value");
+			target[key] = value;
+		}
 		else if (target[key].is_object() && value.is_object())
 			applyMissingDefaults(target[key], value);
 	}
@@ -160,7 +191,11 @@ void ConfigManager::workerLoop()
 		if (req.completion)
 			req.completion->set_value(result);
 
-		activeJobs--;
+		{
+			// Under the mutex, or waitForAsyncOperations() can miss the wakeup.
+			std::lock_guard<std::mutex> lock(queueMutex);
+			activeJobs--;
+		}
 		queueCv.notify_all();
 	}
 }
@@ -302,7 +337,7 @@ Result ConfigManager::load(const std::string &path, bool fullConfig)
 		if (fullConfig)
 		{
 			// Check if config needs migration
-			int currentVersion = config.contains("version") ? config["version"].get<int>() : 0;
+			int currentVersion = config.contains("version") && config["version"].is_number_integer() ? config["version"].get<int>() : 0;
 			if (currentVersion < CURRENT_CONFIG_VERSION)
 			{
 				migrateConfigUnlocked(currentVersion, CURRENT_CONFIG_VERSION);
@@ -392,7 +427,7 @@ Result ConfigManager::commitPreferences(const PreferencesSettings &settings)
 
 void ConfigManager::saveTorrents(const std::vector<PersistedTorrent> &torrents)
 {
-	json torrentsJson;
+	json torrentsJson = json::array();
 	std::unordered_map<std::string, std::string> previousResumeData;
 	{
 		std::lock_guard<std::mutex> lock(configMutex);
@@ -459,6 +494,10 @@ Result ConfigManager::loadTorrents(const std::string &path, std::vector<TorrentC
 				loadError = "Invalid torrents configuration: root must be an object";
 				continue;
 			}
+			// Older versions wrote null for an empty list. Rejecting it would
+			// bring removed torrents back from the backup.
+			if (candidateConfig.contains("torrents") && candidateConfig["torrents"].is_null())
+				candidateConfig["torrents"] = json::array();
 			if (candidateConfig.contains("torrents") && !candidateConfig["torrents"].is_array())
 			{
 				loadError = "Invalid torrents configuration: 'torrents' must be an array";
@@ -536,6 +575,26 @@ Result ConfigManager::loadTorrents(const std::string &path, std::vector<TorrentC
 		outTorrents.clear();
 		return Result::Failure("Error processing torrents: " + std::string(e.what()));
 	}
+}
+
+Result ConfigManager::quarantineTorrents(const std::string &path)
+{
+	const auto suffix = ".corrupt-" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+	std::string failures;
+	for (const std::string &candidate : {path, path + ".bak"})
+	{
+		std::error_code error;
+		if (!std::filesystem::exists(candidate, error))
+			continue;
+		std::filesystem::rename(candidate, candidate + suffix, error);
+		if (error)
+			failures += (failures.empty() ? "" : "; ") + candidate + ": " + error.message();
+		else
+			Utils::Logger::warning("config", "Unreadable torrent list kept as: " + candidate + suffix);
+	}
+	if (!failures.empty())
+		return Result::Failure("Unable to set aside the unreadable torrent list: " + failures, ResultCode::Storage);
+	return Result::Success();
 }
 
 json ConfigManager::getConfig() const
@@ -800,7 +859,7 @@ void ConfigManager::ensureDefaultConfigUnlocked()
 	}
 
 	// Ensure settings section exists
-	if (!config.contains("settings"))
+	if (!config.contains("settings") || !config["settings"].is_object())
 	{
 		config["settings"] = json::object();
 	}
@@ -931,29 +990,28 @@ void ConfigManager::loadFavoritesAndHistory(std::vector<TorrentSearchResult> &fa
 	{
 		for (const auto &favJson : configSnapshot["favorites"])
 		{
+			if (!favJson.is_object())
+			{
+				Utils::Logger::warning("config", "Skipping a non-object favorite entry");
+				continue;
+			}
 			TorrentSearchResult fav;
-			if (favJson.contains("name"))
-				fav.name = favJson["name"];
-			if (favJson.contains("magnet_uri"))
-				fav.magnetUri = favJson["magnet_uri"];
-			if (favJson.contains("info_hash"))
-				fav.infoHash = favJson["info_hash"];
-			if (favJson.contains("size_bytes"))
-				fav.sizeBytes = favJson["size_bytes"];
-			if (favJson.contains("seeders"))
-				fav.seeders = favJson["seeders"];
-			if (favJson.contains("leechers"))
-				fav.leechers = favJson["leechers"];
-			if (favJson.contains("date_uploaded"))
-				fav.dateUploaded = favJson["date_uploaded"];
-			if (favJson.contains("category"))
-				fav.category = favJson["category"];
-			if (favJson.contains("created_unix"))
-				fav.createdUnix = favJson["created_unix"];
-			if (favJson.contains("scraped_date"))
-				fav.scrapedDate = favJson["scraped_date"];
-			if (favJson.contains("completed"))
-				fav.completed = favJson["completed"];
+			readField(favJson, "name", fav.name);
+			readField(favJson, "magnet_uri", fav.magnetUri);
+			readField(favJson, "info_hash", fav.infoHash);
+			readField(favJson, "size_bytes", fav.sizeBytes);
+			readField(favJson, "seeders", fav.seeders);
+			readField(favJson, "leechers", fav.leechers);
+			readField(favJson, "date_uploaded", fav.dateUploaded);
+			readField(favJson, "category", fav.category);
+			readField(favJson, "created_unix", fav.createdUnix);
+			readField(favJson, "scraped_date", fav.scrapedDate);
+			readField(favJson, "completed", fav.completed);
+			if (fav.name.empty() && fav.magnetUri.empty() && fav.infoHash.empty())
+			{
+				Utils::Logger::warning("config", "Skipping an unusable favorite entry");
+				continue;
+			}
 			favorites.push_back(fav);
 		}
 	}

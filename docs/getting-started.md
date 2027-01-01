@@ -37,6 +37,17 @@ ctest --test-dir build --output-on-failure
 4. Use the torrent table to pause, resume, inspect, filter, or remove torrents.
 5. Open the details view to inspect files, peers, trackers, speeds, and progress.
 
+`hypertube` also accepts magnet URIs and `.torrent` paths as arguments, which is
+how a Linux desktop entry opens them:
+
+```sh
+./build/hypertube "magnet:?xt=urn:btih:..." file.torrent
+```
+
+Each item opens the add dialog and waits for your confirmation. Only one
+instance runs per configuration directory: a second launch hands its items to
+the first one and exits.
+
 Torrent state and bounded fast-resume data are persisted periodically and during
 orderly shutdown, then restored at the next startup when the saved entries are
 valid.

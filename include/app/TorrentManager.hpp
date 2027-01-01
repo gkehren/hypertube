@@ -140,7 +140,15 @@ struct TorrentDetailsSnapshot
 class TorrentManager
 {
 public:
-	TorrentManager();
+	enum class NetworkStart
+	{
+		Immediate,
+		// No torrent traffic, DHT or local discovery until startNetwork(), so a
+		// proxy can be configured before anything leaves the machine.
+		Deferred
+	};
+
+	explicit TorrentManager(NetworkStart networkStart = NetworkStart::Immediate);
 	~TorrentManager();
 	TorrentManager(const TorrentManager &) = delete;
 	TorrentManager &operator=(const TorrentManager &) = delete;
@@ -153,6 +161,7 @@ public:
 	std::uint64_t getTorrentCollectionRevision() const { return torrentCollectionRevision.load(); }
 	Result getPersistenceSnapshot(std::vector<ManagedTorrent> &snapshot, std::chrono::milliseconds timeout = std::chrono::seconds(5));
 	PersistedTorrent toPersistedTorrent(const ManagedTorrent &torrent) const;
+	// Also includes saved torrents that could not be restored in this session.
 	std::vector<PersistedTorrent> toPersistedTorrents(const std::vector<ManagedTorrent> &torrents) const;
 
 	// Speed limit methods
@@ -161,6 +170,8 @@ public:
 	int getDownloadSpeedLimit() const;
 	int getUploadSpeedLimit() const;
 	void configureDiscovery(bool enableDht, bool enableUpnp, bool enableNatPmp);
+	void startNetwork();
+	bool isNetworkActive() const;
 
 	// Status cache methods
 	std::optional<lt::torrent_status> getCachedStatus(const lt::info_hash_t &hash) const;
@@ -200,15 +211,27 @@ private:
 	std::unordered_map<lt::info_hash_t, std::string> torrentDisplayNames;
 	std::atomic<std::uint64_t> torrentCollectionRevision{0};
 
+	// Saved torrents that could not be restored in this session, for example
+	// because their drive is missing. Protected by stateMutex.
+	struct UnrestoredTorrent
+	{
+		lt::info_hash_t identity;
+		PersistedTorrent torrent;
+	};
+	std::vector<UnrestoredTorrent> unrestoredTorrents;
+	void keepUnrestoredTorrent(PersistedTorrent torrent, const std::string &reason);
+	void forgetUnrestoredTorrentLocked(const lt::info_hash_t &hash);
+
 	// Alert pump & persistence synchronization
 	mutable std::mutex alertMutex_;
 	std::condition_variable alertCv_;
 	std::atomic<bool> stopAlertWorker_{false};
-	std::vector<TorrentEvent> eventsQueue_;
+	std::deque<TorrentEvent> eventsQueue_;
 	std::unordered_map<lt::info_hash_t, std::vector<char>> resumeDataStore_;
 	std::unordered_set<lt::info_hash_t> pendingResumeHashes_;
 	std::thread alertWorker_;
 	void alertWorkerLoop();
+	lt::info_hash_t managedHash(const lt::torrent_handle &handle) const;
 
 	// Async persistence task
 	mutable std::mutex asyncPersistenceMutex_;

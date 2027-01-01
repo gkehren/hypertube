@@ -34,6 +34,12 @@ namespace Utils {
                     ? !std::filesystem::exists(path, error)
                     : !std::filesystem::is_regular_file(path, error)))
                     return Result::Failure("Cannot open path because it does not exist: " + path, ResultCode::NotFound);
+                // A torrent can contain links. Check the file that would really be opened.
+                if (kind == OpenOperationKind::Preview) {
+                    const auto target = std::filesystem::canonical(path, error);
+                    if (error || !isPreviewableFile(target.filename().string()))
+                        return Result::Failure("File type cannot be previewed", ResultCode::InvalidInput);
+                }
                 return Result::Success();
             }
 
@@ -238,15 +244,17 @@ namespace Utils {
 
             // Image formats
             static const char* imageExts[] = {
-                "jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "ico", "tiff", "tif"
+                "jpg", "jpeg", "png", "gif", "bmp", "webp", "ico", "tiff", "tif"
             };
             for (const char* imageExt : imageExts) {
                 if (ext == imageExt) return true;
             }
 
-            // Text formats
+            // Text formats. The default application opens the file, so leave out
+            // formats that it may execute: scripts (js, py) and documents that
+            // can carry them (html, svg, xml).
             static const char* textExts[] = {
-                "txt", "log", "md", "json", "xml", "html", "css", "js", "cpp", "hpp", "c", "h", "py", "java", "pdf"
+                "txt", "log", "md", "json", "css", "cpp", "hpp", "c", "h", "java", "pdf"
             };
             for (const char* textExt : textExts) {
                 if (ext == textExt) return true;

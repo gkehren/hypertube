@@ -228,6 +228,30 @@ TEST(SystemOpenerTest, DrainsInjectedSuccessAndFailureResults)
 	std::filesystem::remove_all(directory, error);
 }
 
+TEST(SystemUtilsTest, ExecutableAndScriptableFormatsAreNotPreviewable)
+{
+	for (const char *name : {"movie.mkv", "song.FLAC", "cover.png", "notes.txt", "book.pdf"})
+		EXPECT_TRUE(Utils::SystemUtils::isPreviewableFile(name)) << name;
+	for (const char *name : {"codec.js", "setup.PY", "readme.html", "logo.svg", "feed.xml", "movie.mkv.exe", "run.sh"})
+		EXPECT_FALSE(Utils::SystemUtils::isPreviewableFile(name)) << name;
+}
+
+#ifndef _WIN32
+TEST(SystemOpenerTest, RefusesPreviewOfALinkToAScript)
+{
+	const auto directory = std::filesystem::temp_directory_path() / ("hypertube-opener-link-"
+		+ std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+	std::filesystem::create_directories(directory);
+	std::ofstream(directory / "payload.js") << "sample";
+	std::filesystem::create_symlink(directory / "payload.js", directory / "movie.mp4");
+	Utils::SystemUtils::SystemOpener opener(4,
+		[](Utils::SystemUtils::OpenOperationKind, const std::string &) { return Result::Success(); });
+	EXPECT_EQ(opener.enqueuePreview((directory / "movie.mp4").string()).code, ResultCode::InvalidInput);
+	std::error_code error;
+	std::filesystem::remove_all(directory, error);
+}
+#endif
+
 TEST(SystemUtilsTest, LegacyHelpersValidatePaths)
 {
 	EXPECT_EQ(Utils::SystemUtils::openFileExplorer("/path/that/does/not/exist").code, ResultCode::NotFound);

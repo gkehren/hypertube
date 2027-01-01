@@ -6,6 +6,7 @@
 #include <atomic>
 #include "../include/app/ConfigManager.hpp"
 #include "AppPaths.hpp"
+#include "SearchEngine.hpp"
 
 namespace fs = std::filesystem;
 
@@ -596,4 +597,80 @@ TEST_F(ConfigManagerTest, DurableWriteFileBackupRecoveryOnTargetCorruption)
 	std::vector<TorrentConfigData> loaded;
 	ASSERT_TRUE(manager.loadTorrents(target.string(), loaded));
 	EXPECT_EQ(loaded.size(), 0u);
+}
+
+TEST_F(ConfigManagerTest, RemovingLastTorrentDoesNotRestoreItFromBackup)
+{
+	Utils::AppPaths::setOverrideExecutableDirectory(testDir);
+	std::ofstream(testDir / "portable.mode") << "";
+	const std::string torrentPath = Utils::AppPaths::torrentsConfigPath().string();
+
+	ConfigManager writer;
+	writer.saveTorrents({{"magnet:?xt=urn:btih:1234567890abcdef1234567890abcdef12345678", "/tmp/downloads", "", {}}});
+	writer.saveTorrents({});
+	writer.waitForAsyncOperations();
+	Utils::AppPaths::resetPortableCache();
+
+	json saved;
+	std::ifstream(torrentPath) >> saved;
+	EXPECT_TRUE(saved["torrents"].is_array());
+	ConfigManager reader;
+	std::vector<TorrentConfigData> loaded;
+	ASSERT_TRUE(reader.loadTorrents(torrentPath, loaded));
+	EXPECT_TRUE(loaded.empty());
+}
+
+TEST_F(ConfigManagerTest, NullTorrentListFromOlderVersionsIsEmpty)
+{
+	const auto path = testDir / "torrents.json";
+	std::ofstream(path) << R"({"version": 2, "torrents": null})";
+	std::ofstream(path.string() + ".bak")
+		<< R"({"version": 2, "torrents": [{"magnet_uri": "magnet:?xt=urn:btih:abc", "save_path": "/tmp"}]})";
+
+	ConfigManager manager;
+	std::vector<TorrentConfigData> loaded;
+	ASSERT_TRUE(manager.loadTorrents(path.string(), loaded));
+	EXPECT_TRUE(loaded.empty());
+}
+
+TEST_F(ConfigManagerTest, WronglyTypedSettingsFallBackWithoutLosingValidOnes)
+{
+	const auto path = testDir / "settings.json";
+	std::ofstream(path) << R"({
+		"version": "2",
+		"settings": {
+			"speed_limits": {"download": 4096, "upload": 0},
+			"download_path": 12,
+			"enable_dht": "yes",
+			"enable_upnp": false,
+			"search": [],
+			"proxy": {"enabled": "no", "host": "proxy.test", "port": "1080"},
+			"unknown": "kept"
+		},
+		"favorites": [42, {"name": 42}, {"name": "valid", "seeders": "many", "size_bytes": 7}]
+	})";
+
+	ConfigManager manager;
+	ASSERT_TRUE(manager.load(path.string()));
+	EXPECT_EQ(manager.getConfigVersion(), 2);
+	EXPECT_EQ(manager.getDownloadPath(), "~/Downloads");
+	EXPECT_TRUE(manager.getEnableDHT());
+	EXPECT_FALSE(manager.getTorznabEnabled());
+	EXPECT_FALSE(manager.getProxyEnabled());
+	EXPECT_EQ(manager.getProxyPort(), 1080);
+	EXPECT_NO_THROW(manager.getPreferencesSettings());
+
+	// Valid neighbours are untouched.
+	EXPECT_EQ(manager.getDownloadSpeedLimit(), 4096);
+	EXPECT_FALSE(manager.getEnableUPnP());
+	EXPECT_EQ(manager.getProxyHost(), "proxy.test");
+	EXPECT_EQ(manager.getConfig()["settings"]["unknown"], "kept");
+
+	std::vector<TorrentSearchResult> favorites;
+	std::vector<std::string> history;
+	ASSERT_NO_THROW(manager.loadFavoritesAndHistory(favorites, history));
+	ASSERT_EQ(favorites.size(), 1u);
+	EXPECT_EQ(favorites.front().name, "valid");
+	EXPECT_EQ(favorites.front().seeders, 0);
+	EXPECT_EQ(favorites.front().sizeBytes, 7u);
 }

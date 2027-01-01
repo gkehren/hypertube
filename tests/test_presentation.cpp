@@ -6,9 +6,13 @@
 #include "presentation/TorrentAvailability.hpp"
 #include "utils/TorrentIdentity.hpp"
 
+#include <libtorrent/bencode.hpp>
+#include <libtorrent/create_torrent.hpp>
+
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <thread>
 #include <algorithm>
 #include <cctype>
@@ -83,6 +87,7 @@ TEST(UiFormattersTest, MapsLibtorrentStateAtTheBoundary)
 {
 	EXPECT_EQ(Presentation::UiFormatters::torrentStateToString(3, false, false), "Downloading");
 	EXPECT_EQ(Presentation::UiFormatters::torrentStateToString(5, false, false), "Seeding");
+	EXPECT_EQ(Presentation::UiFormatters::torrentStateToString(5, false, true), "Seeding");
 	EXPECT_EQ(Presentation::UiFormatters::torrentStateToString(3, true, false), "Paused");
 	EXPECT_EQ(Presentation::UiFormatters::torrentStateToString(3, false, true), "Finished");
 }
@@ -142,6 +147,42 @@ TEST(TorrentListPresenterTest, ResolvesSelectionOutsideTheVisibleFilter)
 
 	std::error_code error;
 	std::filesystem::remove_all(testDirectory, error);
+}
+
+TEST(TorrentListPresenterTest, SeedingTorrentIsListedAsSeedingAndCompleted)
+{
+	const auto directory = std::filesystem::temp_directory_path() / ("hypertube-presenter-seeding-"
+		+ std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+	std::filesystem::create_directories(directory);
+	std::ofstream(directory / "payload.bin", std::ios::binary) << directory.string();
+	lt::file_storage storage;
+	lt::add_files(storage, (directory / "payload.bin").string());
+	lt::create_torrent creator(storage, 16384, lt::create_torrent::v1_only);
+	lt::set_piece_hashes(creator, directory.string());
+	{
+		std::ofstream file(directory / "payload.torrent", std::ios::binary);
+		lt::bencode(std::ostream_iterator<char>(file), creator.generate());
+	}
+
+	TorrentManager manager;
+	ASSERT_TRUE(manager.addTorrent((directory / "payload.torrent").string(), directory.string()));
+	const auto handle = manager.getTorrentSnapshot().front().handle;
+	for (int attempt = 0; attempt < 500 && handle.status().state != lt::torrent_status::seeding; ++attempt)
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	manager.refreshStatusCache();
+
+	Presentation::TorrentListPresenter presenter(manager);
+	const auto rows = presenter.buildRows();
+	ASSERT_EQ(rows.size(), 1U);
+	EXPECT_EQ(rows.front().state, Presentation::TorrentUiState::Seeding);
+	EXPECT_EQ(rows.front().stateLabel, "Seeding");
+	const auto categories = presenter.buildCategories();
+	EXPECT_EQ(categories[1].count, 0); // Downloading
+	EXPECT_EQ(categories[2].count, 1); // Seeding
+	EXPECT_EQ(categories[3].count, 1); // Completed
+
+	std::error_code error;
+	std::filesystem::remove_all(directory, error);
 }
 
 TEST(TorrentListPresenterTest, KeepsSelectionIdentityWhileStatusesAreLoading)

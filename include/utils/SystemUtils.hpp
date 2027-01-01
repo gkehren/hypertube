@@ -78,7 +78,8 @@ namespace Utils {
         /**
          * @brief Determines if a file is previewable based on its extension.
          *
-         * Checks if the file is a video, audio, image, or text file that can be previewed.
+         * Accepts video, audio, image, and text files. Formats that the default
+         * application may execute, such as scripts and HTML, are refused.
          *
          * @param filename The name of the file to check.
          * @return true if the file can be previewed, false otherwise.

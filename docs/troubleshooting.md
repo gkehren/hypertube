@@ -31,6 +31,13 @@ Run `hypertube` from a terminal and inspect its stderr first. Check:
 
 The application logs startup failures to stderr before the normal logger is available.
 
+## Hypertube says it is already running
+
+One instance runs per configuration directory. The operating system releases
+the `hypertube.lock` file when the process ends, even after a crash, so the file
+itself can stay. If no window is visible, look for a remaining `hypertube`
+process, for example one waiting for the system keychain.
+
 ## A native picker does not open
 
 The Slint frontend uses the platform picker boundary for `.torrent` files and
