@@ -53,9 +53,10 @@ public:
 	// Failure messages are meant to be shown to the user.
 	static Result validate(const BandwidthPlan &plan);
 
-	// Evaluates immediately. Nothing is applied before the first call. An active override is kept with the new values of
-	// its profile, or dropped if that profile no longer exists. Invalid rules are
-	// ignored, so a damaged plan cannot break the evaluation.
+	// Evaluates immediately. Nothing is applied before the first call. An active
+	// override is kept with the new values of its profile, or dropped if that
+	// profile no longer exists. Invalid rules are ignored, so a damaged plan
+	// cannot break the evaluation.
 	void configure(int baselineDownload, int baselineUpload, BandwidthPlan plan);
 
 	// An empty profileId means unlimited. On failure the current override, if

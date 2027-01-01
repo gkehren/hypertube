@@ -8,13 +8,13 @@ an external search provider.
 
 | Target | Scope |
 | --- | --- |
-| `unit_tests` | String formatting, URL encoding, magnet formatting, ETA helpers, paths, and persistence controllers. |
+| `unit_tests` | Formatting, URL encoding, paths, presenters, persistence controllers, the bandwidth schedule, and watched folders. |
 | `config_tests` | Defaults, migration, schema validation, atomic saves, concurrency, and backup recovery. |
 | `search_tests` | Response parsing, malformed data, pagination, duplicate handling, URL construction, and custom providers. |
 | `torrent_tests` | Input validation, duplicate prevention, v2 magnets, status refresh, and fast-resume restoration. |
 | `slint_model_tests` | Slint torrent/search model reconciliation, stable IDs, and large-model updates. |
-| `slint_controller_tests` | Real Slint callback-to-presenter-to-details integration and refresh coordination. |
-| `slint-preview-check` | Compiles static Slint preview sources with the pinned compiler. |
+| `slint_controller_tests` | The Slint controllers, the contrast of every theme, and whole sessions of the application (`SlintAppTest`) that add, move, and remove a torrent, save the preferences, and restart. |
+| `slint-preview-check` | Compiles the page of controls in `ui/previews/` with the pinned compiler. |
 | `slint-renderer-software-benchmark` | Renders a bounded software-backend workload and writes CPU, memory, frame-time, and stability metrics. |
 | `slint-renderer-comparison` | When enabled at configure time, runs the same workload with software and FemtoVG and writes comparable JSON reports. |
 
@@ -32,6 +32,9 @@ ctest --test-dir build -R slint-preview-check --output-on-failure
 ```
 
 The preview check is also part of the normal CTest run.
+
+Tests that need a window create it with `SlintUi::createMainWindow()`, never
+with `MainWindow::create()`: see [Architecture](architecture.md#ui-layer).
 
 ## Renderer benchmark
 
@@ -69,21 +72,24 @@ investigation. The unchanged-revision path should remain below 1 ms.
 
 ## Visual snapshots
 
-The `slint-visual-snapshots-run` target renders the production shell with mock
-data for Torrents, Search, Favorites, Logs, Preferences, and both torrent
-dialogs. It writes inspectable BMP artifacts for six viewport sizes and all
-eight runtime themes (`Dark`, `Ocean`, `Nord`, `Dracula`, `CyberPunk`, `System`,
-`Light`, and `High contrast`) under `build/visual-artifacts`:
+The `slint-visual-snapshots-run` target renders the production window with the
+sample data of `tools/sample_data.cpp`: 33 views that cover every page, every
+tab of the details, every dialog, and the empty, failed, and 10,000-row states.
+It writes BMP files for the eight themes at 1280×760, and for the dark theme at
+five more sizes from 760×560 to 1920×1080, under `build/visual-artifacts`:
 
 ```sh
 cmake --build build --target slint-visual-snapshots-run
 ```
 
-On headless Linux, run the target through `xvfb-run -a`. CI uploads the 624
-generated images as the `slint-visual-snapshots` artifact. The matrix includes
-empty Torrent, Search, Favorites, Logs, and Details models plus a 10,000-row
-torrent model, in addition to long, Unicode, loading, error, v2, and hybrid examples.
-For deterministic system-theme smoke checks, set `HYPERTUBE_SYSTEM_THEME=dark`
+While working on one view, name it, and optionally a size and a theme:
+
+```sh
+./build/slint-visual-snapshots /tmp/shots torrents 1280x760 light
+```
+
+On headless Linux, run the target through `xvfb-run -a`. CI uploads the 429
+generated images as the `slint-visual-snapshots` artifact. For deterministic system-theme smoke checks, set `HYPERTUBE_SYSTEM_THEME=dark`
 or `HYPERTUBE_SYSTEM_THEME=light` before launching the application.
 
 For the native System theme, perform one smoke check on each target desktop:
@@ -95,9 +101,9 @@ For the native System theme, perform one smoke check on each target desktop:
 | Linux GNOME/KDE | Change the desktop color scheme, wait for the next refresh, and confirm the System theme follows it; also verify the dark fallback when no desktop backend is available. |
 
 Run the Preferences smoke test on each platform with Torznab enabled and
-disabled: **Test Torznab** must use the current form without saving it, **Test
-proxy** must remain independently available when Torznab is disabled, and
-**Cancel test** must return a visible cancellation result. A successful network
+disabled: the test of the search service must use the current form without
+saving it, the test of the proxy must remain available when Torznab is
+disabled, and stopping a test must show that it was stopped. A successful network
 test should display its measured latency.
 
 ## Accessibility smoke matrix
@@ -108,7 +114,7 @@ accessibility inspector enabled:
 | Surface | Expected behavior |
 | --- | --- |
 | Sidebar, categories, menu, and dialogs | Controls expose names and roles; Tab and Shift+Tab reach every action; Escape closes an open dialog. |
-| Torrent table and search results | Lists expose item counts and labels; Up/Down changes the primary torrent; Ctrl/Cmd-click toggles, Shift-click ranges, Ctrl/Cmd+A selects visible torrents, and Enter toggles the selected torrent between Pause and Resume. |
+| Torrent table and search results | Lists expose item counts and labels; Up/Down changes the primary torrent; Ctrl/Cmd-click toggles, Shift-click ranges, Ctrl/Cmd+A selects visible torrents, Space pauses or resumes the selection, and Enter opens its folder. |
 | Details tabs and data lists | Tabs expose the selected tab and lists expose item labels; file, peer, and tracker actions remain keyboard reachable. |
 | Resize handles and notifications | Sidebar/details handles expose slider values and bounds; toast notifications are announced politely by screen readers. |
 | Toast overlay | Severity is conveyed by the accessible title/message and visible color; Dismiss and any action button are keyboard reachable. |
@@ -138,9 +144,9 @@ Presentation unit tests also cover notification deduplication, bounded
 queueing, expiry, and dismissal. Slint preview validation covers the toast
 overlay through the production shell preview.
 
-Native file and directory pickers are OS-boundary calls from the Slint callback
-path. Their availability and cancellation behavior must be smoke-tested on the
-target desktop environment; automated tests use manual path fields where needed.
+Native file and directory pickers run on a background thread. Their availability and cancellation must
+be smoke-tested on the target desktop environment; automated tests pass a
+`DialogService` that answers by itself.
 
 ## Sanitizers
 

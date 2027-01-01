@@ -13,6 +13,10 @@ flowchart TD
     App --> Config[ConfigManager]
     App --> Torrents[TorrentManager]
     App --> Search[SearchEngine]
+    App --> Bandwidth[BandwidthController]
+    App --> Watched[WatchedFolderService]
+    Bandwidth --> Torrents
+    Watched --> Torrents
     Slint --> Torrents
     Slint --> Search
     Search --> Config
@@ -37,15 +41,38 @@ flushing UI layout state, and completing pending preference transactions).
 
 ### UI layer
 
-`SlintAppController` owns lifetime and callback wiring. Refresh work is split
-between `TorrentRefreshCoordinator`, `DetailsRefreshCoordinator`,
+The markup in `ui/` has four layers:
+
+- `theme.slint`, `enums.slint`, and `types.slint` hold the colors, the sizes,
+  and the types shared with C++;
+- `state/` holds one global store per area (`TorrentStore`, `DetailsStore`,
+  `SearchStore`, `PreferencesStore`, `DialogStore`, and so on). A store lists
+  the properties that C++ writes and the callbacks that it handles;
+- `components/` holds the controls: buttons, fields, icons, table, toast;
+- `views/` holds the pages and the dialogs. They read the stores and call them
+  back. They hold no state of the application.
+
+A view therefore needs no property passed down from the window, and a
+controller depends on one store instead of the whole window.
+
+`SlintAppController` owns lifetimes, timers, and callback wiring, and hands the
+work to one controller per area: `TorrentUiController`, `DetailsUiController`,
+`SearchUiController`, `LogUiController`, `PreferencesUiController`,
+`DialogCoordinator`, and `TransferController`. Refresh work is split between
+`TorrentRefreshCoordinator`, `DetailsRefreshCoordinator`,
 `SearchRefreshCoordinator`, `LogRefreshCoordinator`, and
 `NotificationController`; each coordinator owns its revision and cadence.
 Periodic refreshes update models in place and only where rows differ, because
 any model or property change redraws the window.
-Specialized Slint views cover the shell, torrent table, details, search,
-preferences, and diagnostics. Rendering and UI mutation stay on the main thread
-while blocking service work runs behind owned asynchronous snapshots.
+
+Rendering and UI mutation stay on the main thread. Work that may wait, such as
+a native file picker or reading a `.torrent` file, goes through
+`runInBackground()`: a thread that only uses what it captured by value, whose
+result is dropped when the controllers are gone.
+
+Create windows with `SlintUi::createMainWindow()`. Slint 1.17.1 crashes when it
+destroys a window that has a native menu bar, so this function keeps every
+window until the process ends.
 
 ### TorrentManager
 
@@ -57,6 +84,21 @@ configuration, proxy configuration, alert polling, and cached status.
 - `cacheMutex` protects the status cache;
 - `getTorrentSnapshot()` provides persistence/UI-safe copies;
 - status refresh is bounded by a configurable cache interval.
+
+### BandwidthController
+
+`BandwidthController` picks the global speed limits: a temporary choice first,
+then the first matching rule of the weekly schedule, then the normal limits. It
+belongs to the UI thread, which calls `tick()`, and applies the limits only
+when they change.
+
+### WatchedFolderService
+
+`WatchedFolderService` adds the `.torrent` files that appear in the configured
+folders. One worker thread polls them every two seconds, because native change
+notifications are not delivered for most network shares. A file is read once
+its size stays the same, and it is archived or deleted only after the torrent
+is accepted. `App` stops the worker before the torrents are saved.
 
 ### SearchEngine
 

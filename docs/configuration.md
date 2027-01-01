@@ -29,11 +29,11 @@ Portable mode is intended for a self-contained distribution. It should not be us
 
 ## `settings.json`
 
-The current settings schema is version 2. Version 1 files are migrated by adding the nested UI layout defaults:
+The current settings schema is version 3. Version 1 files are migrated by adding the nested UI layout defaults, and version 2 files by adding the connection, queue, bandwidth, and watched folder defaults. Existing values are kept:
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "settings": {
     "speed_limits": {
       "download": 0,
@@ -53,7 +53,36 @@ The current settings schema is version 2. Version 1 files are migrated by adding
       "host": "127.0.0.1",
       "port": 1080,
       "username": ""
-    }
+    },
+    "connection": {
+      "listen_port": 6881,
+      "max_connections": 200
+    },
+    "queue": {
+      "max_active_downloads": 3,
+      "max_active_seeds": 5,
+      "seed_ratio_percent": 0
+    },
+    "bandwidth": {
+      "schedule_enabled": true,
+      "profiles": [
+        { "id": "profile-1", "name": "Work hours", "download": 1048576, "upload": 262144 }
+      ],
+      "rules": [
+        { "days": 31, "start": 540, "end": 1080, "profile": "profile-1", "enabled": true }
+      ]
+    },
+    "watched_folders": [
+      {
+        "path": "/home/user/Torrents",
+        "download_path": "",
+        "action": "archive",
+        "archive_path": "",
+        "enabled": true,
+        "recursive": false,
+        "start_paused": false
+      }
+    ]
   }
 }
 ```
@@ -74,14 +103,30 @@ The current settings schema is version 2. Version 1 files are migrated by adding
 | `settings.proxy.host` | string | Proxy hostname or IP address. |
 | `settings.proxy.port` | integer | Proxy port from 1 to 65535. |
 | `settings.proxy.username` | string | Optional non-secret proxy username. |
+| `settings.connection.listen_port` | integer | Port for incoming peers, from 1 to 65535. |
+| `settings.connection.max_connections` | integer | Largest number of peers for all torrents together, from 2 to 65535. |
+| `settings.queue.max_active_downloads` | integer | Downloads at the same time, from 1 to 1000. The others wait for their turn. |
+| `settings.queue.max_active_seeds` | integer | Complete torrents shared at the same time, from 1 to 1000. |
+| `settings.queue.seed_ratio_percent` | integer | Share ratio, in percent, at which a torrent stops seeding; `0` never stops. |
+| `settings.bandwidth.schedule_enabled` | boolean | Apply the weekly rules. |
+| `settings.bandwidth.profiles` | array | Up to 32 named pairs of limits, in bytes per second; `0` means unlimited. |
+| `settings.bandwidth.rules` | array | Up to 64 rules. `days` is a bit mask that starts with Monday (`1`) and ends with Sunday (`64`). `start` and `end` are minutes since midnight in local time; an end that is not after the start belongs to the next day. The first matching rule applies, and the global limits apply outside the rules. |
+| `settings.watched_folders` | array | Up to 32 folders whose new `.torrent` files are added. `download_path` is empty for the default folder. `action` is `keep`, `archive`, or `delete` and applies once the torrent is accepted. An empty `archive_path` means an `imported` folder inside the watched one. |
+
+A profile, a rule, or a folder that cannot be used is left out without
+discarding the others, and an unknown `action` keeps the file.
 
 Torznab API keys and proxy passwords are not stored in this file. Preferences writes them to Windows Credential Manager, macOS Keychain, or Linux Secret Service. Linux needs the `secret-tool` command and an unlocked keyring. `HYPERTUBE_TORZNAB_API_KEY` remains a startup-only fallback when no stored Torznab key exists.
 
 Older unversioned configurations are treated as version 0 and migrated to the current structure. Missing defaults are filled by `ConfigManager`, and a setting with an unusable type is replaced by its default without discarding the others. Proxy settings are the exception: if they cannot be read, the proxy stays enabled rather than being silently turned off, and the application stays offline when no usable host remains; invalid values do not replace a valid backup candidate with defaults without first attempting recovery.
-The Preferences view accepts speed limits as raw `B/s` values or binary units
-(`KiB/s`, `MiB/s`, and `GiB/s`); `0` means unlimited. Torznab and proxy fields
-are validated before saving. **Test Torznab** requests the capabilities endpoint
-and **Test proxy** performs an independent HTTPS probe through the configured
+
+The Preferences view edits a draft: nothing applies before **Save changes**,
+except the theme, and a field that cannot be used shows its error next to it.
+Speed limits are written with a unit, such as `500 KB/s` or `2 MB/s`, where 1 KB
+is 1024 bytes as in the rest of the interface. `KiB/s`, `MiB/s`, and `GiB/s`
+mean the same, a number alone is in bytes per second, and `0` means unlimited.
+The test of the search service requests its capabilities endpoint,
+and the test of the proxy performs an independent HTTPS probe through the
 proxy. Both operations use the current form values and stored secrets without
 committing them, report the measured latency on success, and can be cancelled.
 The proxy test remains available when Torznab is disabled.

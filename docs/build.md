@@ -1,9 +1,12 @@
 # Build system
 
-The application and all previews use Slint's `fluent-dark` widget style by
-default. This keeps standard controls consistent with Hypertube's dark runtime
-themes. Pass `-DSLINT_STYLE=<style>` at configure time to test another style;
-the same cached value is used by preview compilation.
+The application and its preview use Slint's `fluent` widget style by default.
+Only the scroll areas come from it: the other controls are in
+`ui/components/`. Unlike `fluent-dark`, this style follows the runtime theme,
+which a light theme needs. Pass `-DSLINT_STYLE=<style>` at configure time to
+test another style; the same cached value is used by preview compilation. An
+existing build directory keeps its cached style until it is configured with
+`-DSLINT_STYLE=fluent`.
 
 Hypertube uses CMake 3.21 or newer and requires C++20. The project prefers
 system or package-manager dependencies and falls back to CMake `FetchContent`

@@ -32,10 +32,12 @@ ctest --test-dir build --output-on-failure
 ## Add and manage a torrent
 
 1. Start Hypertube.
-2. Use the torrent file dialog to select a `.torrent` file, or use the magnet dialog to paste a magnet URI.
-3. Select the directory where data should be saved.
-4. Use the torrent table to pause, resume, inspect, filter, or remove torrents. Ctrl/Cmd-click toggles selection, Shift-click selects a visible range, and Ctrl/Cmd+A selects all visible torrents for bulk actions.
-5. Open the details view to inspect files, peers, trackers, speeds, and progress.
+2. Choose **Add torrent**, then paste a magnet link or browse for a `.torrent` file. With the list focused, Ctrl/Cmd+V does both steps for a copied link.
+3. Choose the folder for the data, and whether the torrent starts paused or downloads in order.
+4. Use the list to pause, resume, inspect, filter, or remove torrents. Ctrl/Cmd-click toggles selection, Shift-click selects a visible range, and Ctrl/Cmd+A selects all visible torrents for bulk actions.
+5. Use the details under the list to see the files, peers, and trackers, choose file priorities, set limits for one torrent, or move its data.
+
+**Help > Keyboard shortcuts** lists every shortcut.
 
 `hypertube` also accepts magnet URIs and `.torrent` paths as arguments, which is
 how a Linux desktop entry opens them:
@@ -61,10 +63,19 @@ save-path flow before the torrent is added.
 Preferences can switch search to a local Jackett/Prowlarr Torznab endpoint or
 route search and BitTorrent traffic through an HTTP or SOCKS5 proxy. Secrets
 are stored in the operating-system credential store and are never displayed in
-plain text. Speed limits accept `B/s`, `KiB/s`, `MiB/s`, or `GiB/s`; use the
-Preferences **Test Torznab** and **Test proxy** actions to check each network
-path independently before applying a configuration. A test can be cancelled,
-and its success message includes the measured latency.
+plain text. Preferences can test each network path before you save a
+configuration. A test can be cancelled, and its success message includes the
+measured latency.
+
+## Speed limits and automation
+
+- **Preferences > Speed** holds the normal limits, such as `500 KB/s` or
+  `2 MB/s`, named profiles, and a weekly schedule that picks a profile. The
+  speed limit in the status bar applies a profile, or no limit, for a while.
+- **Preferences > Automation** holds the watched folders. Each new `.torrent`
+  file in one of them is added by itself, then kept, archived, or deleted.
+- **Preferences > General** sets how many torrents run at the same time, and the
+  share ratio at which they stop.
 
 ## Portable mode
 
@@ -88,5 +99,5 @@ runtime data under `data`, cache files under `cache`, and diagnostics at
 ## User data and diagnostics
 
 The application creates its platform-specific directories on startup. The
-in-app Logs view shows recent structured diagnostics. The persistent log path
+in-app Log view shows recent structured diagnostics and exports a report. The persistent log path
 and recovery behavior are documented in [Configuration and data](configuration.md).
