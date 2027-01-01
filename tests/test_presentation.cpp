@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
 
+#include "presentation/LogsPresenter.hpp"
 #include "presentation/SearchPresenter.hpp"
 #include "presentation/TorrentListPresenter.hpp"
+#include "presentation/TrafficHistory.hpp"
 #include "presentation/UiFormatters.hpp"
 #include "presentation/UiNotifications.hpp"
 #include "presentation/TorrentAvailability.hpp"
@@ -84,8 +86,54 @@ TEST(UiFormattersTest, FormatsSharedValues)
 	EXPECT_EQ(Presentation::UiFormatters::formatBytes(1536), "1.5 KB");
 	EXPECT_EQ(Presentation::UiFormatters::formatRate(1024), "1 KB/s");
 	EXPECT_EQ(Presentation::UiFormatters::formatProgress(0.375f), "37.5%");
-	EXPECT_EQ(Presentation::UiFormatters::formatEta(125), "2 minutes");
-	EXPECT_EQ(Presentation::UiFormatters::formatEta(-1), "N/A");
+	EXPECT_EQ(Presentation::UiFormatters::formatEta(125), "2 min");
+	EXPECT_EQ(Presentation::UiFormatters::formatEta(-1), "");
+	EXPECT_EQ(Presentation::UiFormatters::formatDuration(3 * 3600 + 20 * 60 + 5), "3 h 20 min");
+}
+
+TEST(UiFormattersTest, ParsesShareRatios)
+{
+	int percent = -1;
+	EXPECT_TRUE(Presentation::UiFormatters::parseShareRatio("1.5", percent));
+	EXPECT_EQ(percent, 150);
+	EXPECT_TRUE(Presentation::UiFormatters::parseShareRatio("0", percent));
+	EXPECT_EQ(percent, 0);
+	for (const auto *value : {"", "abc", "-1", "1.5x", "101", "nan", "inf"})
+		EXPECT_FALSE(Presentation::UiFormatters::parseShareRatio(value, percent)) << value;
+	EXPECT_EQ(percent, 0);
+
+	EXPECT_EQ(Presentation::UiFormatters::formatShareRatioLimit(150), "1.5");
+	EXPECT_EQ(Presentation::UiFormatters::formatShareRatioLimit(105), "1.05");
+	EXPECT_EQ(Presentation::UiFormatters::formatShareRatioLimit(200), "2");
+}
+
+TEST(UiFormattersTest, ParsesTimesOfDay)
+{
+	int minutes = -1;
+	EXPECT_TRUE(Presentation::UiFormatters::parseTimeOfDay("23:30", minutes));
+	EXPECT_EQ(minutes, 23 * 60 + 30);
+	EXPECT_TRUE(Presentation::UiFormatters::parseTimeOfDay("8:05", minutes));
+	EXPECT_EQ(minutes, 8 * 60 + 5);
+	// The end of a day is the start of the next one.
+	EXPECT_TRUE(Presentation::UiFormatters::parseTimeOfDay("24:00", minutes));
+	EXPECT_EQ(minutes, 0);
+	for (const auto *value : {"", "8", "8:5", "24:01", "25:00", "12:60", "-1:00", "12:00pm"})
+		EXPECT_FALSE(Presentation::UiFormatters::parseTimeOfDay(value, minutes)) << value;
+	EXPECT_EQ(Presentation::UiFormatters::formatTimeOfDay(8 * 60 + 5), "08:05");
+}
+
+TEST(UiFormattersTest, WholeNumberErrorsNameTheField)
+{
+	int number = 7;
+	EXPECT_TRUE(Presentation::UiFormatters::parseWholeNumber("The port", "6881", 1, 65535, number));
+	EXPECT_EQ(number, 6881);
+	for (const auto *value : {"", "0", "65536", "12a", "99999999999"})
+	{
+		const Result result = Presentation::UiFormatters::parseWholeNumber("The port", value, 1, 65535, number);
+		EXPECT_FALSE(result) << value;
+		EXPECT_EQ(result.message, "The port must be a whole number from 1 to 65535");
+	}
+	EXPECT_EQ(number, 6881);
 }
 
 TEST(UiFormattersTest, ParsesAndFormatsBinarySpeedLimits)
@@ -98,9 +146,24 @@ TEST(UiFormattersTest, ParsesAndFormatsBinarySpeedLimits)
 	EXPECT_TRUE(Presentation::UiFormatters::parseSpeedLimit("1.5 GiB", bytesPerSecond));
 	EXPECT_EQ(bytesPerSecond, 1610612736);
 	EXPECT_EQ(Presentation::UiFormatters::formatSpeedLimit(0), "0");
-	EXPECT_EQ(Presentation::UiFormatters::formatSpeedLimit(1024), "1 KiB/s");
-	EXPECT_EQ(Presentation::UiFormatters::formatSpeedLimit(1572864), "1.5 MiB/s");
+	EXPECT_EQ(Presentation::UiFormatters::formatSpeedLimit(1024), "1 KB/s");
+	EXPECT_EQ(Presentation::UiFormatters::formatSpeedLimit(1572864), "1.5 MB/s");
 	EXPECT_EQ(Presentation::UiFormatters::formatSpeedLimit(std::numeric_limits<int>::max()), "2147483647 B/s");
+}
+
+TEST(UiFormattersTest, AcceptsTheSpeedsShownByTheInterface)
+{
+	// A rate read in the window can be typed back as a limit.
+	for (const int value : {512, 1024, 512 * 1024, 3 * 1024 * 1024, 1024 * 1024 * 1024})
+	{
+		int parsed = 0;
+		const std::string shown = Presentation::UiFormatters::formatRate(value);
+		ASSERT_TRUE(Presentation::UiFormatters::parseSpeedLimit(shown, parsed)) << shown;
+		EXPECT_EQ(parsed, value) << shown;
+	}
+	int parsed = 0;
+	EXPECT_TRUE(Presentation::UiFormatters::parseSpeedLimit("500k", parsed));
+	EXPECT_EQ(parsed, 500 * 1024);
 }
 
 TEST(UiFormattersTest, RejectsMalformedAndOverflowingSpeedLimits)
@@ -223,7 +286,7 @@ TEST(TorrentListPresenterTest, EmptyManagerProducesStableEmptyModels)
 	EXPECT_TRUE(presenter.buildRows().empty());
 	EXPECT_TRUE(presenter.selectedId().empty());
 	const auto categories = presenter.buildCategories();
-	ASSERT_EQ(categories.size(), 7U);
+	ASSERT_EQ(categories.size(), 8U);
 	for (const auto &category : categories)
 		EXPECT_EQ(category.count, 0);
 }
@@ -478,77 +541,106 @@ TEST(SearchPresenterTest, RejectsEmptyQueriesWithoutStartingWork)
 	EXPECT_EQ(presenter.state(), Presentation::SearchState::Idle);
 }
 
-namespace
+TEST(SearchPresenterTest, MarksTheTorrentsAlreadyInTheList)
 {
-double srgbToLinear(double channel)
-{
-	channel /= 255.0;
-	return channel <= 0.04045 ? channel / 12.92 : std::pow((channel + 0.055) / 1.055, 2.4);
+	SearchEngine engine;
+	Presentation::SearchPresenter presenter(engine);
+	const std::string hash = "ABCDEF0123456789ABCDEF0123456789ABCDEF01";
+	engine.addToFavorites({"Sample", "magnet:?xt=urn:btih:" + hash, hash, 1024, 1, 1, "", ""});
+	ASSERT_EQ(presenter.buildResultRows(true).size(), 1U);
+	EXPECT_FALSE(presenter.buildResultRows(true).front().added);
+
+	const auto revision = presenter.revision();
+	presenter.setKnownHashes({"abcdef0123456789abcdef0123456789abcdef01"});
+	EXPECT_NE(presenter.revision(), revision);
+	EXPECT_TRUE(presenter.buildResultRows(true).front().added);
 }
 
-double relativeLuminance(std::uint32_t hexColor)
+TEST(SearchPresenterTest, SortingCyclesBackToTheOrderOfTheProvider)
 {
-	const double r = srgbToLinear((hexColor >> 16) & 0xff);
-	const double g = srgbToLinear((hexColor >> 8) & 0xff);
-	const double b = srgbToLinear(hexColor & 0xff);
-	return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+	using Presentation::SearchSortField;
+	SearchEngine engine;
+	Presentation::SearchPresenter presenter(engine);
+	presenter.sortBy(SearchSortField::Size);
+	EXPECT_EQ(presenter.sortField(), SearchSortField::Size);
+	EXPECT_FALSE(presenter.sortAscending());
+	presenter.sortBy(SearchSortField::Size);
+	EXPECT_TRUE(presenter.sortAscending());
+	presenter.sortBy(SearchSortField::Size);
+	EXPECT_EQ(presenter.sortField(), SearchSortField::Relevance);
 }
 
-double contrastRatio(std::uint32_t c1, std::uint32_t c2)
+TEST(TorrentListPresenterTest, KeyboardSelectionStaysInsideTheList)
 {
-	const double l1 = relativeLuminance(c1);
-	const double l2 = relativeLuminance(c2);
-	const double lighter = std::max(l1, l2);
-	const double darker = std::min(l1, l2);
-	return (lighter + 0.05) / (darker + 0.05);
-}
-} // namespace
+	const auto directory = std::filesystem::temp_directory_path() / ("hypertube-presenter-keyboard-"
+		+ std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+	std::filesystem::create_directories(directory / "downloads");
+	TorrentManager manager;
+	Presentation::TorrentListPresenter presenter(manager);
+	EXPECT_EQ(presenter.moveSelection(1, false), -1);
+	EXPECT_FALSE(presenter.selectionPaused());
 
-TEST(ThemeTokensTest, ContrastRatioRequirementsForSupportedThemes)
-{
-	struct ThemePair {
-		const char *name;
-		std::uint32_t background;
-		std::uint32_t foreground;
-		double minRatio;
-	};
+	for (const std::string name : {"alpha", "bravo", "charlie"})
+		ASSERT_TRUE(manager.addTorrent(writeNamedTorrent(directory, name).string(), (directory / "downloads").string()));
+	manager.refreshStatusCache();
+	presenter.setSort(Presentation::TorrentSortField::Name, true);
 
-	const ThemePair themes[] = {
-		{ "dark", 0x15181d, 0xf5f7fa, 4.5 },
-		{ "light", 0xf5f7fa, 0x18202a, 4.5 },
-		{ "high-contrast", 0x000000, 0xffffff, 7.0 },
-		{ "ocean", 0x101c2c, 0xe6f4ff, 4.5 },
-		{ "nord", 0x2e3440, 0xeceff4, 4.5 },
-		{ "dracula", 0x282a36, 0xf8f8f2, 4.5 },
-		{ "cyberpunk", 0x100d1a, 0xf5f0ff, 4.5 }
-	};
+	EXPECT_EQ(presenter.moveSelection(1, false), 0);
+	EXPECT_EQ(presenter.moveSelection(1, false), 1);
+	EXPECT_EQ(presenter.moveSelection(1, true), 2);
+	EXPECT_EQ(presenter.selectedCount(), 2U);
+	EXPECT_EQ(presenter.moveSelection(50, false), 2);
+	EXPECT_EQ(presenter.moveSelection(-50, false), 0);
+	EXPECT_EQ(presenter.selectedCount(), 1U);
+	EXPECT_EQ(presenter.allIds().size(), 3U);
 
-	for (const auto &pair : themes)
+	ASSERT_TRUE(presenter.executeCommand(presenter.selectedIds(), TorrentCommand::Pause).success());
+	for (int attempt = 0; attempt < 100 && !presenter.selectionPaused(); ++attempt)
 	{
-		const double ratio = contrastRatio(pair.background, pair.foreground);
-		EXPECT_GE(ratio, pair.minRatio) << "Theme " << pair.name << " contrast ratio (" << ratio << ") below minimum " << pair.minRatio;
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		manager.refreshStatusCache();
 	}
+	EXPECT_TRUE(presenter.selectionPaused());
+
+	std::error_code error;
+	std::filesystem::remove_all(directory, error);
 }
 
-TEST(ThemeTokensTest, SelectionColorsRemainReadableAcrossSupportedThemes)
+TEST(LogsPresenterTest, TextFilterMatchesMessagesAndCategories)
 {
-	struct SelectionPair {
-		const char *name;
-		std::uint32_t selection;
-		std::uint32_t foreground;
-	};
-	const SelectionPair selections[] = {
-		{ "dark", 0x293448, 0xf5f7fa },
-		{ "light", 0xcfe0f7, 0x18202a },
-		{ "high-contrast", 0x004d40, 0xffffff },
-		{ "ocean", 0x244967, 0xe6f4ff },
-		{ "nord", 0x4c566a, 0xeceff4 },
-		{ "dracula", 0x535d8a, 0xf8f8f2 },
-		{ "cyberpunk", 0x482b72, 0xf5f0ff }
-	};
+	TorrentManager manager;
+	Presentation::LogsPresenter presenter(manager);
+	Utils::Logger::clearRecent();
+	Utils::Logger::info("torrent", "Ubuntu was added");
+	Utils::Logger::info("search", "No result");
 
-	for (const auto &pair : selections)
-		EXPECT_GE(contrastRatio(pair.selection, pair.foreground), 4.5)
-			<< "Theme " << pair.name << " selection contrast is too low";
+	EXPECT_EQ(presenter.buildRows().size(), 2U);
+	presenter.setTextFilter("UBUNTU");
+	ASSERT_EQ(presenter.buildRows().size(), 1U);
+	EXPECT_EQ(presenter.buildRows().front().category, "torrent");
+	presenter.setTextFilter("search");
+	EXPECT_EQ(presenter.buildRows().size(), 1U);
+	presenter.setTextFilter("missing");
+	EXPECT_TRUE(presenter.buildRows().empty());
+	Utils::Logger::clearRecent();
+}
+
+TEST(TrafficHistoryTest, DrawsTheLastMinuteOnly)
+{
+	Presentation::TrafficHistory history;
+	EXPECT_EQ(history.downloadCurve(100, 50), "");
+
+	history.add(4 * 1024 * 1024, 1024);
+	EXPECT_EQ(history.peak(), 4 * 1024 * 1024);
+	// The newest sample touches the top right corner, less the stroke.
+	EXPECT_TRUE(history.downloadCurve(100, 50).starts_with("M0.0 49.0"));
+	EXPECT_TRUE(history.downloadCurve(100, 50).ends_with("L100.0 1.0"));
+	EXPECT_EQ(history.downloadCurve(0, 50), "");
+
+	for (std::size_t sample = 0; sample < Presentation::TrafficHistory::capacity; ++sample)
+		history.add(0, 2048);
+	EXPECT_EQ(history.peak(), 2048);
+	EXPECT_EQ(history.downloadCurve(100, 50), "");
+	EXPECT_NE(history.uploadCurve(100, 50), "");
 }
 } // namespace

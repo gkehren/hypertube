@@ -4,8 +4,6 @@
 #include "presentation/UiDtos.hpp"
 
 #include <memory>
-#include <string>
-#include <unordered_map>
 #include <vector>
 
 class SearchModelAdapter
@@ -18,5 +16,4 @@ public:
 
 private:
 	std::shared_ptr<slint::VectorModel<SearchResultRow>> model_;
-	std::vector<SearchResultRow> rows_;
 };

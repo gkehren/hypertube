@@ -10,7 +10,7 @@ endif()
 
 if(NOT DEFINED SLINT_STYLE OR SLINT_STYLE STREQUAL "")
     set(
-        SLINT_STYLE "fluent-dark"
+        SLINT_STYLE "fluent"
         CACHE STRING
         "Slint widget style used by the application and previews"
     )

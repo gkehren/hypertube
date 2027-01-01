@@ -1,0 +1,79 @@
+import { DetailsTab, LoadState, TorrentCategory, TorrentSort, UiTorrentCommand } from "../enums.slint";
+import { CategoryRow, DetailFileRow, DetailPeerRow, DetailTrackerRow, FactRow, TorrentRow, TorrentSummary } from "../types.slint";
+
+export global TorrentStore {
+    in property <[TorrentRow]> rows: [];
+    in property <[CategoryRow]> categories: [];
+    in property <TorrentCategory> category: TorrentCategory.all;
+    in-out property <string> filter;
+    in property <TorrentSort> sort: TorrentSort.queue;
+    in property <bool> sort-ascending: true;
+    in property <bool> loading: false;
+    // Number of torrents before any filter.
+    in property <int> total: 0;
+    in property <int> selected-count: 0;
+    in property <string> selected-id;
+    // Every selected torrent is paused.
+    in property <bool> selected-paused: false;
+    // Position of the row that keyboard navigation must keep visible.
+    in property <int> reveal-row: -1;
+    in property <int> reveal-request: 0;
+
+    callback select(string, bool, bool);
+    callback select-all();
+    callback clear-selection();
+    callback move-selection(int, bool);
+    callback sort-by(TorrentSort);
+    callback set-category(TorrentCategory);
+    callback set-filter(string);
+
+    // The commands below apply to the selection.
+    callback run(UiTorrentCommand);
+    callback remove();
+    callback move-data();
+    callback copy-magnet();
+    callback open-folder();
+    callback preview();
+
+    callback toggle-paused(string);
+    callback pause-all();
+    callback resume-all();
+
+    public function toggle-selection() {
+        root.run(root.selected-paused ? UiTorrentCommand.resume : UiTorrentCommand.pause);
+    }
+    public function clear-filters() {
+        root.filter = "";
+        root.set-filter("");
+        root.set-category(TorrentCategory.all);
+    }
+}
+
+// The selected torrent.
+export global DetailsStore {
+    in property <DetailsTab> tab: DetailsTab.general;
+    in property <LoadState> state: LoadState.empty;
+    in property <string> message;
+    in property <TorrentSummary> summary;
+    in property <[FactRow]> transfer-facts: [];
+    in property <[FactRow]> torrent-facts: [];
+    // One row of pixels whose opacity is the completed share of the pieces.
+    in property <image> piece-map;
+    in property <[DetailFileRow]> files: [];
+    in property <[DetailPeerRow]> peers: [];
+    in property <[DetailTrackerRow]> trackers: [];
+    in-out property <string> download-limit;
+    in-out property <string> upload-limit;
+    in property <string> download-limit-error;
+    in property <string> upload-limit-error;
+
+    callback select-tab(DetailsTab);
+    callback preview-file(int);
+    callback set-file-priority(int, int);
+    callback set-all-priorities(int);
+    callback copy-text(string);
+    callback add-tracker();
+    callback remove-tracker(string);
+    callback apply-limits(string, string);
+    callback set-sequential(bool);
+}

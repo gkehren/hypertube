@@ -1,0 +1,160 @@
+import { ListView } from "std-widgets.slint";
+import { LogLevel } from "../enums.slint";
+import { Tokens } from "../theme.slint";
+import { LogStore } from "../state/logs.slint";
+import { Icon, Icons } from "../components/icon.slint";
+import { ActionButton, Chip, IconButton } from "../components/buttons.slint";
+import { CheckField, TextField } from "../components/fields.slint";
+import { Divider, EmptyState, ViewHeader } from "../components/common.slint";
+
+export component LogsView inherits VerticalLayout {
+    property <length> row-height: 28px;
+    // Follows the model, which only grows or is replaced.
+    property <int> count: LogStore.rows.length;
+
+    function follow-end() {
+        if (LogStore.follow) {
+            entries.viewport-y = min(0px, entries.visible-height - root.count * root.row-height);
+        }
+    }
+
+    changed count => { root.follow-end(); }
+    init => { root.follow-end(); }
+
+    public function focus-filter() {
+        filter.focus();
+        filter.select-all();
+    }
+
+    ViewHeader {
+        title: "Log";
+        subtitle: root.width < 640px ? "" : "What Hypertube did recently";
+        VerticalLayout {
+            alignment: center;
+            ActionButton { text: "Export report"; glyph: Icons.file; clicked => { LogStore.export(); } }
+        }
+        VerticalLayout {
+            alignment: center;
+            ActionButton { text: "Clear"; clicked => { LogStore.clear(); } }
+        }
+    }
+    HorizontalLayout {
+        vertical-stretch: 0;
+        padding-left: 20px;
+        padding-right: 16px;
+        padding-bottom: 12px;
+        spacing: 6px;
+        filter := TextField {
+            placeholder: "Filter";
+            label: "Filter the log";
+            glyph: Icons.search;
+            clearable: true;
+            text <=> LogStore.filter;
+            edited(text) => { LogStore.set-filter(text); }
+        }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 6px;
+                padding-left: 6px;
+                Chip { text: "Errors"; checked: LogStore.show-error; toggled => { LogStore.set-level(LogLevel.error, !LogStore.show-error); } }
+                Chip { text: "Warnings"; checked: LogStore.show-warning; toggled => { LogStore.set-level(LogLevel.warning, !LogStore.show-warning); } }
+                Chip { text: "Info"; checked: LogStore.show-info; toggled => { LogStore.set-level(LogLevel.info, !LogStore.show-info); } }
+                Chip { text: "Debug"; checked: LogStore.show-debug; toggled => { LogStore.set-level(LogLevel.debug, !LogStore.show-debug); } }
+            }
+        }
+    }
+    Divider { }
+    Rectangle {
+        vertical-stretch: 1;
+        entries := ListView {
+            accessible-role: list;
+            accessible-label: "Log entries";
+            for entry in LogStore.rows: Rectangle {
+                height: root.row-height;
+                background: entry-touch.has-hover ? Tokens.colors.hover : transparent;
+                accessible-role: list-item;
+                accessible-label: entry.timestamp + ", " + entry.level + ", " + entry.message;
+                entry-touch := TouchArea { }
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 16px;
+                    spacing: 12px;
+                    Text {
+                        width: 84px;
+                        text: entry.timestamp;
+                        color: Tokens.colors.muted;
+                        font-size: Tokens.font-secondary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    HorizontalLayout {
+                        width: 78px;
+                        spacing: 6px;
+                        alignment: start;
+                        VerticalLayout {
+                            alignment: center;
+                            Icon {
+                                size: 13px;
+                                glyph: entry.severity >= 3 ? Icons.error : entry.severity == 2 ? Icons.warning : Icons.info;
+                                ink: entry.severity >= 3 ? Tokens.colors.error
+                                    : entry.severity == 2 ? Tokens.colors.warning : Tokens.colors.muted;
+                            }
+                        }
+                        Text {
+                            text: entry.level;
+                            color: entry.severity >= 3 ? Tokens.colors.error
+                                : entry.severity == 2 ? Tokens.colors.warning : Tokens.colors.muted;
+                            font-size: Tokens.font-secondary;
+                            vertical-alignment: center;
+                        }
+                    }
+                    if (root.width >= 620px): Text {
+                        width: 64px;
+                        text: entry.category;
+                        color: Tokens.colors.muted;
+                        font-size: Tokens.font-secondary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: entry.message;
+                        color: Tokens.colors.foreground;
+                        font-size: Tokens.font-secondary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if (entry-touch.has-hover || copy.has-hover): VerticalLayout {
+                        width: 24px;
+                        alignment: center;
+                        Icon { size: 14px; glyph: Icons.copy; ink: Tokens.colors.muted; }
+                    }
+                }
+                copy := TouchArea {
+                    x: parent.width - 46px;
+                    width: 46px;
+                    clicked => { LogStore.copy(entry.timestamp + " [" + entry.level + "] [" + entry.category + "] " + entry.message); }
+                }
+            }
+        }
+        if (LogStore.rows.length == 0): EmptyState {
+            glyph: Icons.activity;
+            title: LogStore.filter == "" ? "Nothing to show" : "No entry matches";
+            text: LogStore.filter == "" ? "New entries appear here. Turn on more levels to see more." : "";
+        }
+    }
+    Divider { }
+    HorizontalLayout {
+        vertical-stretch: 0;
+        padding: 8px;
+        padding-left: 20px;
+        alignment: start;
+        CheckField {
+            text: "Keep the last entry in view";
+            checked <=> LogStore.follow;
+            toggled => { root.follow-end(); }
+        }
+    }
+}

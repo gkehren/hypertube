@@ -1,16 +1,7 @@
 # Preview compilation and optional Slint visual tooling.
 
 set(HYPERTUBE_SLINT_PREVIEW_SOURCES
-    ui/previews/torrent-table-preview.slint
-    ui/previews/search-preview.slint
-    ui/previews/preferences-preview.slint
-    ui/previews/details-preview.slint
-    ui/previews/favorites-preview.slint
-    ui/previews/logs-preview.slint
-    ui/previews/add-torrent-dialog-preview.slint
-    ui/previews/remove-torrent-dialog-preview.slint
-    ui/previews/app-shell-preview.slint
-    ui/previews/toast-preview.slint
+    ui/previews/controls-preview.slint
 )
 set(HYPERTUBE_SLINT_PREVIEW_OUTPUTS)
 file(GLOB_RECURSE HYPERTUBE_SLINT_UI_DEPENDENCIES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/ui/*.slint)
@@ -30,17 +21,20 @@ endforeach()
 add_custom_target(slint-preview-check DEPENDS ${HYPERTUBE_SLINT_PREVIEW_OUTPUTS})
 add_test(NAME slint-preview-check COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target slint-preview-check --config $<CONFIG>)
 
+# Both tools render the production window with sample data.
+add_library(hypertube_slint_sample_data STATIC EXCLUDE_FROM_ALL ${CMAKE_SOURCE_DIR}/tools/sample_data.cpp)
+target_include_directories(hypertube_slint_sample_data PUBLIC ${CMAKE_SOURCE_DIR}/tools)
+target_link_libraries(hypertube_slint_sample_data PUBLIC hypertube_slint_models hypertube_presentation)
+
 add_executable(slint-visual-snapshots ${CMAKE_SOURCE_DIR}/tools/slint_visual_snapshots.cpp)
-target_link_libraries(slint-visual-snapshots PRIVATE Slint::Slint hypertube_slint_platform)
-slint_target_sources(slint-visual-snapshots ${CMAKE_SOURCE_DIR}/ui/snapshot-window.slint)
+target_link_libraries(slint-visual-snapshots PRIVATE hypertube_slint_sample_data)
 
 add_executable(slint-renderer-benchmark EXCLUDE_FROM_ALL ${CMAKE_SOURCE_DIR}/tools/slint_renderer_benchmark.cpp)
-target_link_libraries(slint-renderer-benchmark PRIVATE Slint::Slint hypertube_slint_platform)
+target_link_libraries(slint-renderer-benchmark PRIVATE hypertube_slint_sample_data)
 if(WIN32)
     target_link_libraries(slint-renderer-benchmark PRIVATE psapi)
     target_compile_options(slint-renderer-benchmark PRIVATE /EHsc)
 endif()
-slint_target_sources(slint-renderer-benchmark ${CMAKE_SOURCE_DIR}/ui/renderer-benchmark-window.slint)
 if(WIN32 AND TARGET slint_cpp-shared)
     add_custom_command(TARGET slint-renderer-benchmark POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different

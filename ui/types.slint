@@ -1,0 +1,134 @@
+import { TorrentCategory, TorrentState, TrackerState } from "enums.slint";
+
+export struct CategoryRow {
+    filter: TorrentCategory,
+    label: string,
+    count: int,
+}
+
+export struct TorrentRow {
+    id: string,
+    name: string,
+    state: TorrentState,
+    state-label: string,
+    progress: float,
+    progress-label: string,
+    size-label: string,
+    // Empty when nothing is transferred.
+    download-rate-label: string,
+    upload-rate-label: string,
+    eta-label: string,
+    ratio-label: string,
+    seeds-label: string,
+    peers-label: string,
+    paused: bool,
+    selected: bool,
+}
+
+// One "label: value" line of the details overview.
+export struct FactRow {
+    label: string,
+    value: string,
+    copyable: bool,
+}
+
+export struct TorrentSummary {
+    id: string,
+    name: string,
+    state: TorrentState,
+    state-label: string,
+    // Explains a failure, empty otherwise.
+    problem: string,
+    progress: float,
+    progress-label: string,
+    save-path: string,
+    pieces-label: string,
+    sequential: bool,
+}
+
+export struct DetailFileRow {
+    index: int,
+    name: string,
+    // Directory of the file inside the torrent.
+    folder: string,
+    size-label: string,
+    progress: float,
+    progress-label: string,
+    priority: int,
+    previewable: bool,
+}
+
+export struct DetailPeerRow {
+    address: string,
+    client: string,
+    flags: string,
+    progress-label: string,
+    download-speed-label: string,
+    upload-speed-label: string,
+}
+
+export struct DetailTrackerRow {
+    url: string,
+    state: TrackerState,
+    status-label: string,
+    seeds-label: string,
+    peers-label: string,
+    next-announce-label: string,
+}
+
+export struct SearchResultRow {
+    id: string,
+    name: string,
+    size-label: string,
+    seeders-label: string,
+    leechers-label: string,
+    category: string,
+    published-label: string,
+    favorite: bool,
+    magnet-available: bool,
+    // Already in the torrent list.
+    added: bool,
+}
+
+export struct LogRow {
+    timestamp: string,
+    level: string,
+    category: string,
+    message: string,
+    severity: int,
+}
+
+// Bandwidth profile while it is being edited, so limits are still text.
+export struct ProfileRow {
+    id: string,
+    name: string,
+    download-limit: string,
+    upload-limit: string,
+}
+
+export struct RuleRow {
+    // One entry per day, from Monday to Sunday.
+    monday: bool,
+    tuesday: bool,
+    wednesday: bool,
+    thursday: bool,
+    friday: bool,
+    saturday: bool,
+    sunday: bool,
+    start: string,
+    end: string,
+    // Position in the list of profiles.
+    profile: int,
+    enabled: bool,
+}
+
+export struct WatchedFolderRow {
+    path: string,
+    download-path: string,
+    // Keep, archive or delete the .torrent file.
+    action: int,
+    archive-path: string,
+    enabled: bool,
+    recursive: bool,
+    start-paused: bool,
+}

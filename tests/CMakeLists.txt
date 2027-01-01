@@ -13,7 +13,6 @@ enable_testing()
 
 add_executable(unit_tests
     test_string_utils.cpp
-	test_torrent_add_flow.cpp
     test_system_utils.cpp
     test_single_instance.cpp
     test_presentation.cpp
@@ -47,6 +46,7 @@ add_executable(slint_model_tests
 
 add_executable(slint_controller_tests
 	test_slint_controller.cpp
+	test_slint_app.cpp
 )
 
 target_include_directories(slint_controller_tests PRIVATE

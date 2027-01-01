@@ -1,0 +1,71 @@
+import { AppTab, NoticeLevel } from "../enums.slint";
+
+// The globals in this directory are the whole contract with C++: controllers
+// write the properties and handle the callbacks, views only read and call.
+
+export global AppState {
+    in property <string> version;
+    in-out property <AppTab> active-tab: AppTab.torrents;
+    in-out property <int> sidebar-width: 220;
+    in-out property <bool> sidebar-collapsed: false;
+    in-out property <int> details-height: 280;
+    in-out property <bool> details-collapsed: false;
+
+    callback navigate(AppTab);
+    // The sizes above are final and can be saved.
+    callback layout-changed();
+    callback quit();
+
+    public function toggle-sidebar() {
+        root.sidebar-collapsed = !root.sidebar-collapsed;
+        root.layout-changed();
+    }
+    public function toggle-details() {
+        root.details-collapsed = !root.details-collapsed;
+        root.layout-changed();
+    }
+}
+
+// Session-wide traffic, connection and speed limits.
+export global TransferStore {
+    in property <string> download-rate: "0 B/s";
+    in property <string> upload-rate: "0 B/s";
+    // Size of the graph, set by the view that draws it.
+    in-out property <length> graph-width: 190px;
+    in-out property <length> graph-height: 60px;
+    // Last minute of traffic, as path data of that size.
+    in property <string> download-curve;
+    in property <string> upload-curve;
+    // Highest rate of the curves.
+    in property <string> curve-peak;
+
+    in property <bool> online: false;
+    // Peers can reach this computer.
+    in property <bool> reachable: false;
+    in property <string> connection-label: "Starting";
+    in property <string> connection-hint;
+    in property <string> dht-label;
+    in property <string> free-space;
+
+    // What decides the speed limits now, such as the name of a profile.
+    in property <string> limit-label: "No speed limit";
+    in property <string> limit-hint;
+    in property <bool> overridden: false;
+    in property <[string]> profiles: [];
+
+    // Position in the list of profiles, -1 for no limit. 0 minutes lasts until
+    // the next change of the schedule.
+    callback override-limits(int, int);
+    callback clear-override();
+}
+
+export global ToastStore {
+    in property <bool> visible: false;
+    in property <NoticeLevel> level: NoticeLevel.info;
+    in property <string> title;
+    in property <string> message;
+    in property <string> action;
+
+    callback dismiss();
+    callback trigger();
+}

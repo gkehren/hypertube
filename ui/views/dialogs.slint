@@ -1,0 +1,362 @@
+import { ScrollView } from "std-widgets.slint";
+import { DialogKind, NoticeLevel, RemovalMode } from "../enums.slint";
+import { Tokens } from "../theme.slint";
+import { AppState } from "../state/app.slint";
+import { DialogStore } from "../state/dialogs.slint";
+import { Icon, Icons } from "../components/icon.slint";
+import { ActionButton } from "../components/buttons.slint";
+import { CheckField, TextField } from "../components/fields.slint";
+
+component DialogText inherits Text {
+    color: Tokens.colors.muted;
+    font-size: Tokens.font-base;
+    wrap: word-wrap;
+}
+
+component FieldLabel inherits Text {
+    color: Tokens.colors.foreground;
+    font-size: Tokens.font-secondary;
+    font-weight: 600;
+}
+
+component Notice inherits HorizontalLayout {
+    property <color> ink: DialogStore.message-level == NoticeLevel.error ? Tokens.colors.error
+        : DialogStore.message-level == NoticeLevel.warning ? Tokens.colors.warning
+        : DialogStore.message-level == NoticeLevel.success ? Tokens.colors.upload : Tokens.colors.muted;
+    spacing: 7px;
+    accessible-role: text;
+    accessible-label: DialogStore.message;
+    VerticalLayout {
+        alignment: start;
+        padding-top: 1px;
+        Icon {
+            size: 14px;
+            glyph: DialogStore.message-level == NoticeLevel.error ? Icons.error
+                : DialogStore.message-level == NoticeLevel.warning ? Icons.warning
+                : DialogStore.message-level == NoticeLevel.success ? Icons.check : Icons.info;
+            ink: root.ink;
+        }
+    }
+    Text {
+        horizontal-stretch: 1;
+        min-width: 0px;
+        text: DialogStore.message;
+        color: root.ink;
+        font-size: Tokens.font-secondary;
+        wrap: word-wrap;
+    }
+}
+
+// Frame, title and keyboard handling of every dialog.
+component DialogFrame inherits Rectangle {
+    in property <string> title;
+    callback accepted();
+
+    background: Tokens.colors.raised;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Tokens.colors.control-border;
+    accessible-role: form;
+    accessible-label: root.title;
+    forward-focus: scope;
+
+    // Keeps the clicks away from the view behind.
+    TouchArea { }
+
+    scope := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                DialogStore.close();
+                return accept;
+            }
+            if (event.text == Key.Return) {
+                root.accepted();
+                return accept;
+            }
+            return reject;
+        }
+        VerticalLayout {
+            padding: 20px;
+            spacing: 14px;
+            Text {
+                text: root.title;
+                color: Tokens.colors.foreground;
+                font-size: 17px;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+            @children
+        }
+    }
+}
+
+component AddDialog inherits DialogFrame {
+    title: "Add torrent";
+    accepted => { DialogStore.confirm-add(); }
+    init => {
+        source.focus();
+        if (DialogStore.paste-on-open) {
+            DialogStore.paste-on-open = false;
+            source.paste();
+        }
+    }
+
+    VerticalLayout {
+        spacing: 6px;
+        FieldLabel { text: "Magnet link or .torrent file"; }
+        HorizontalLayout {
+            spacing: 8px;
+            source := TextField {
+                placeholder: "magnet:?xt=… or the path of a file";
+                label: "Magnet link or torrent file";
+                glyph: Icons.link;
+                clearable: true;
+                text <=> DialogStore.source;
+                invalid: DialogStore.message-level == NoticeLevel.error && DialogStore.message != "";
+                edited(text) => { DialogStore.source-edited(text); }
+                accepted => { DialogStore.confirm-add(); }
+                dismissed => { DialogStore.close(); }
+            }
+            ActionButton { text: "Browse…"; clicked => { DialogStore.browse-source(); } }
+        }
+        if (DialogStore.summary != ""): HorizontalLayout {
+            spacing: 7px;
+            VerticalLayout {
+                alignment: center;
+                Icon { size: 14px; glyph: Icons.file; ink: Tokens.colors.muted; }
+            }
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: DialogStore.summary;
+                color: Tokens.colors.foreground;
+                font-size: Tokens.font-secondary;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        if (DialogStore.message != ""): Notice { }
+    }
+    VerticalLayout {
+        spacing: 6px;
+        FieldLabel { text: "Save to"; }
+        HorizontalLayout {
+            spacing: 8px;
+            TextField {
+                label: "Destination folder";
+                glyph: Icons.folder;
+                text <=> DialogStore.directory;
+                accepted => { DialogStore.confirm-add(); }
+                dismissed => { DialogStore.close(); }
+            }
+            ActionButton { text: "Browse…"; clicked => { DialogStore.browse-directory(); } }
+        }
+    }
+    VerticalLayout {
+        spacing: 4px;
+        alignment: start;
+        HorizontalLayout {
+            alignment: start;
+            CheckField { text: "Add it paused"; checked <=> DialogStore.start-paused; }
+        }
+        HorizontalLayout {
+            alignment: start;
+            CheckField { text: "Download in order, to play a video before the end"; checked <=> DialogStore.sequential; }
+        }
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        ActionButton { text: "Cancel"; clicked => { DialogStore.close(); } }
+        ActionButton {
+            text: "Add torrent";
+            primary: true;
+            enabled: DialogStore.source != "";
+            clicked => { DialogStore.confirm-add(); }
+        }
+    }
+}
+
+component RemoveDialog inherits DialogFrame {
+    property <bool> delete-data: false;
+    property <bool> delete-source: false;
+
+    function confirm() {
+        DialogStore.confirm-remove(root.delete-data && root.delete-source ? RemovalMode.delete-data-and-source
+            : root.delete-data ? RemovalMode.delete-data
+            : root.delete-source ? RemovalMode.delete-source : RemovalMode.keep-files);
+    }
+
+    title: DialogStore.subject-count > 1 ? "Remove " + DialogStore.subject-count + " torrents?" : "Remove this torrent?";
+    // Return never deletes data by surprise.
+    accepted => { if (!root.delete-data) { root.confirm(); } }
+    init => { cancel.focus(); }
+
+    DialogText { text: DialogStore.subject; color: Tokens.colors.foreground; }
+    VerticalLayout {
+        spacing: 4px;
+        alignment: start;
+        HorizontalLayout {
+            alignment: start;
+            CheckField { text: "Also delete the downloaded data"; checked <=> root.delete-data; }
+        }
+        HorizontalLayout {
+            alignment: start;
+            CheckField { text: "Also delete the .torrent file it came from"; checked <=> root.delete-source; }
+        }
+    }
+    DialogText {
+        text: root.delete-data ? "The data is deleted for good." : "The downloaded data stays on your disk.";
+        color: root.delete-data ? Tokens.colors.error : Tokens.colors.muted;
+        font-size: Tokens.font-secondary;
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        cancel := ActionButton { text: "Cancel"; clicked => { DialogStore.close(); } }
+        ActionButton {
+            text: root.delete-data ? "Remove and delete data" : "Remove";
+            primary: !root.delete-data;
+            danger: root.delete-data;
+            clicked => { root.confirm(); }
+        }
+    }
+}
+
+component MoveDialog inherits DialogFrame {
+    title: "Move data";
+    accepted => { DialogStore.confirm-move(); }
+    init => { target.focus(); }
+
+    DialogText { text: "The files of “" + DialogStore.subject + "” move to this folder, and the torrent continues from there."; }
+    VerticalLayout {
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 8px;
+            target := TextField {
+                label: "New folder";
+                glyph: Icons.folder;
+                text <=> DialogStore.directory;
+                accepted => { DialogStore.confirm-move(); }
+                dismissed => { DialogStore.close(); }
+            }
+            ActionButton { text: "Browse…"; clicked => { DialogStore.browse-directory(); } }
+        }
+        if (DialogStore.message != ""): Notice { }
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        ActionButton { text: "Cancel"; clicked => { DialogStore.close(); } }
+        ActionButton { text: "Move data"; primary: true; enabled: DialogStore.directory != ""; clicked => { DialogStore.confirm-move(); } }
+    }
+}
+
+component TrackerDialog inherits DialogFrame {
+    title: "Add a tracker";
+    accepted => { DialogStore.confirm-tracker(); }
+    init => { url.focus(); }
+
+    VerticalLayout {
+        spacing: 6px;
+        url := TextField {
+            label: "Tracker address";
+            placeholder: "https://tracker.example/announce";
+            glyph: Icons.globe;
+            text <=> DialogStore.tracker-url;
+            accepted => { DialogStore.confirm-tracker(); }
+            dismissed => { DialogStore.close(); }
+        }
+        if (DialogStore.message != ""): Notice { }
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        ActionButton { text: "Cancel"; clicked => { DialogStore.close(); } }
+        ActionButton { text: "Add tracker"; primary: true; enabled: DialogStore.tracker-url != ""; clicked => { DialogStore.confirm-tracker(); } }
+    }
+}
+
+component Shortcut inherits HorizontalLayout {
+    in property <string> keys;
+    in property <string> action;
+    height: 24px;
+    spacing: 12px;
+    Text {
+        width: 130px;
+        text: root.keys;
+        color: Tokens.colors.foreground;
+        font-size: Tokens.font-secondary;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.action;
+        color: Tokens.colors.muted;
+        font-size: Tokens.font-secondary;
+        vertical-alignment: center;
+    }
+}
+
+component ShortcutsDialog inherits DialogFrame {
+    property <string> command: Platform.os == OperatingSystemType.macos ? "⌘" : "Ctrl+";
+    title: "Keyboard shortcuts";
+    accepted => { DialogStore.close(); }
+    init => { done.focus(); }
+
+    VerticalLayout {
+        Shortcut { keys: root.command + "N"; action: "Add a torrent"; }
+        Shortcut { keys: root.command + "V"; action: "Add the copied magnet link, from the list"; }
+        Shortcut { keys: root.command + "F"; action: "Filter the current view"; }
+        Shortcut { keys: root.command + "1 to " + root.command + "4"; action: "Torrents, Search, Saved, Log"; }
+        Shortcut { keys: root.command + ","; action: "Preferences"; }
+        Shortcut { keys: root.command + "I"; action: "Show or hide the details"; }
+        Shortcut { keys: "Up, Down"; action: "Change the selected torrent. Shift extends the selection"; }
+        Shortcut { keys: "Space"; action: "Pause or resume"; }
+        Shortcut { keys: "Enter"; action: "Open the folder"; }
+        Shortcut { keys: "Delete"; action: "Remove"; }
+        Shortcut { keys: root.command + "A"; action: "Select every torrent shown"; }
+        Shortcut { keys: root.command + "C"; action: "Copy the magnet link"; }
+    }
+    HorizontalLayout {
+        alignment: end;
+        done := ActionButton { text: "Close"; clicked => { DialogStore.close(); } }
+    }
+}
+
+component AboutDialog inherits DialogFrame {
+    title: "Hypertube";
+    accepted => { DialogStore.close(); }
+    init => { done.focus(); }
+
+    DialogText { text: "Version " + AppState.version; color: Tokens.colors.foreground; }
+    DialogText { text: "A BitTorrent client built with libtorrent and Slint."; }
+    DialogText { text: "Download and share only what you have the right to."; }
+    HorizontalLayout {
+        alignment: end;
+        done := ActionButton { text: "Close"; clicked => { DialogStore.close(); } }
+    }
+}
+
+export component DialogLayer inherits Rectangle {
+    property <length> dialog-width: min(root.width - 32px, 540px);
+
+    background: Tokens.colors.overlay;
+
+    TouchArea { clicked => { DialogStore.close(); } }
+
+    // The layouts give each dialog its natural height.
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            if (DialogStore.open == DialogKind.add-torrent): AddDialog { width: root.dialog-width; }
+            if (DialogStore.open == DialogKind.remove-torrents): RemoveDialog { width: min(root.dialog-width, 440px); }
+            if (DialogStore.open == DialogKind.move-data): MoveDialog { width: root.dialog-width; }
+            if (DialogStore.open == DialogKind.add-tracker): TrackerDialog { width: root.dialog-width; }
+            if (DialogStore.open == DialogKind.shortcuts): ShortcutsDialog { width: min(root.dialog-width, 480px); }
+            if (DialogStore.open == DialogKind.about): AboutDialog { width: min(root.dialog-width, 400px); }
+        }
+    }
+}

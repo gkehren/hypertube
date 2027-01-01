@@ -18,6 +18,9 @@ add_library(hypertube_slint_controller STATIC
     ${CMAKE_SOURCE_DIR}/src/ui/slint/SlintAppController.cpp
     ${CMAKE_SOURCE_DIR}/src/ui/slint/SlintControllerFacades.cpp
     ${CMAKE_SOURCE_DIR}/src/ui/slint/SlintRefreshCoordinators.cpp
+    ${CMAKE_SOURCE_DIR}/src/ui/slint/DialogCoordinator.cpp
+    ${CMAKE_SOURCE_DIR}/src/ui/slint/PreferencesUiController.cpp
+    ${CMAKE_SOURCE_DIR}/src/ui/slint/TransferController.cpp
     ${CMAKE_SOURCE_DIR}/src/ui/slint/DialogService.cpp
 )
 target_include_directories(hypertube_slint_controller PUBLIC

@@ -1,0 +1,18 @@
+import { LogLevel } from "../enums.slint";
+import { LogRow } from "../types.slint";
+
+export global LogStore {
+    in property <[LogRow]> rows: [];
+    in property <bool> show-debug: false;
+    in property <bool> show-info: true;
+    in property <bool> show-warning: true;
+    in property <bool> show-error: true;
+    in-out property <string> filter;
+    in-out property <bool> follow: true;
+
+    callback set-level(LogLevel, bool);
+    callback set-filter(string);
+    callback clear();
+    callback export();
+    callback copy(string);
+}

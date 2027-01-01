@@ -38,12 +38,42 @@ bool lessOrEqual(const Presentation::TorrentRowDto &left, const Presentation::To
 		return left.uploadRateBytes <= right.uploadRateBytes;
 	case Presentation::TorrentSortField::Eta:
 		return left.etaSeconds <= right.etaSeconds;
+	case Presentation::TorrentSortField::Ratio:
+		return left.ratio <= right.ratio;
 	case Presentation::TorrentSortField::Seeds:
 		return left.seeds <= right.seeds;
 	case Presentation::TorrentSortField::Peers:
 		return left.peers <= right.peers;
 	}
 	return true;
+}
+
+std::string withCount(const std::string &text, int count, const char *singular, const char *plural)
+{
+	return text + " " + std::to_string(count) + " " + (count == 1 ? singular : plural);
+}
+
+std::string describeStatus(const Presentation::TorrentRowDto &row, lt::torrent_status::state_t state)
+{
+	using Presentation::TorrentUiState;
+	if (row.error)
+		return row.stateLabel;
+	if (row.state == TorrentUiState::Queued)
+		return row.finished ? "Waiting for its turn to seed" : "Waiting for its turn to download";
+	if (row.paused)
+		return row.finished ? "Complete, paused" : "Paused";
+	if (state == lt::torrent_status::checking_files)
+		return "Checking files";
+	if (state == lt::torrent_status::checking_resume_data)
+		return "Starting";
+	if (row.metadataPending)
+		return row.peers > 0 ? withCount("Getting the file list from", row.peers, "peer", "peers")
+			: "Looking for peers that have the file list";
+	if (row.state == TorrentUiState::Downloading)
+		return row.peers > 0 ? withCount("Downloading from", row.peers, "peer", "peers") : "Looking for peers";
+	if (row.state == TorrentUiState::Seeding)
+		return row.peers > 0 ? withCount("Seeding to", row.peers, "peer", "peers") : "Seeding";
+	return row.finished ? "Complete" : row.stateLabel;
 }
 } // namespace
 
@@ -61,7 +91,7 @@ std::string TorrentListPresenter::idForHash(const lt::info_hash_t &hash)
 
 void TorrentListPresenter::setCategoryFilter(int filter)
 {
-	categoryFilter_ = std::clamp(filter, 0, 6);
+	categoryFilter_ = std::clamp(filter, 0, 7);
 }
 
 void TorrentListPresenter::setTextFilter(std::string filter)
@@ -219,6 +249,40 @@ void TorrentListPresenter::selectAllVisible()
 	selectionAnchorId_ = selectedId_;
 }
 
+int TorrentListPresenter::moveSelection(int offset, bool extend)
+{
+	const auto rows = buildRows();
+	if (rows.empty())
+		return -1;
+	const auto last = static_cast<std::ptrdiff_t>(rows.size()) - 1;
+	const auto current = std::find_if(rows.begin(), rows.end(), [this](const TorrentRowDto &row) { return row.id == selectedId_; });
+	// Without a visible selection, start from the end the user is coming from.
+	const std::ptrdiff_t target = current == rows.end() ? (offset >= 0 ? 0 : last)
+		: std::clamp<std::ptrdiff_t>(std::distance(rows.begin(), current) + offset, 0, last);
+	selectVisibleId(rows[static_cast<std::size_t>(target)].id, false, extend);
+	return static_cast<int>(target);
+}
+
+bool TorrentListPresenter::selectionPaused()
+{
+	ensurePresentationCurrent();
+	return !selectedIds_.empty() && std::all_of(selectedIds_.begin(), selectedIds_.end(), [this](const std::string &id)
+	{
+		const auto found = presentation_.indexById.find(id);
+		return found != presentation_.indexById.end() && presentation_.allRows[found->second].paused;
+	});
+}
+
+std::vector<std::string> TorrentListPresenter::allIds() const
+{
+	ensurePresentationCurrent();
+	std::vector<std::string> ids;
+	ids.reserve(presentation_.allRows.size());
+	for (const auto &row : presentation_.allRows)
+		ids.push_back(row.id);
+	return ids;
+}
+
 void TorrentListPresenter::clearSelection()
 {
 	selectedIds_.clear();
@@ -286,6 +350,8 @@ void TorrentListPresenter::ensurePresentationCurrent() const
 			row.error = false;
 			row.state = TorrentUiState::Other;
 			row.stateLabel = "Loading";
+			row.statusText = "Loading";
+			row.ratioLabel = UiFormatters::formatShareRatio(0.0);
 			row.etaSeconds = -1;
 			row.etaLabel = UiFormatters::formatEta(-1);
 			row.metadataPending = true;
@@ -313,7 +379,13 @@ void TorrentListPresenter::ensurePresentationCurrent() const
 		using QueuePosition = std::remove_cv_t<decltype(value.queue_position)>;
 		const int queuePosition = static_cast<int>(static_cast<typename QueuePosition::underlying_type>(value.queue_position));
 		row.queuePosition = queuePosition < 0 ? -1 : queuePosition + 1;
-		row.paused = (value.flags & lt::torrent_flags::paused) != lt::torrent_flags_t{};
+		// libtorrent pauses queued torrents too. Only the ones it will not start
+		// again by itself are paused for the user.
+		const bool stopped = (value.flags & lt::torrent_flags::paused) != lt::torrent_flags_t{};
+		const bool managed = (value.flags & lt::torrent_flags::auto_managed) != lt::torrent_flags_t{};
+		row.paused = stopped && !managed;
+		row.ratio = TorrentManager::shareRatio(value);
+		row.ratioLabel = UiFormatters::formatShareRatio(row.ratio);
 		row.active = row.downloadRateBytes > 0 || row.uploadRateBytes > 0;
 		row.finished = value.is_finished;
 		row.error = static_cast<bool>(value.errc);
@@ -321,6 +393,8 @@ void TorrentListPresenter::ensurePresentationCurrent() const
 		row.commandsAvailable = true;
 		if (row.paused)
 			row.state = TorrentUiState::Paused;
+		else if (stopped)
+			row.state = TorrentUiState::Queued;
 		else if (value.state == lt::torrent_status::seeding)
 			row.state = TorrentUiState::Seeding;
 		else if (row.finished)
@@ -329,8 +403,9 @@ void TorrentListPresenter::ensurePresentationCurrent() const
 			row.state = TorrentUiState::Downloading;
 		else
 			row.state = TorrentUiState::Other;
-		row.stateLabel = row.error ? value.errc.message()
+		row.stateLabel = row.error ? value.errc.message() : row.state == TorrentUiState::Queued ? "Queued"
 			: UiFormatters::torrentStateToString(static_cast<int>(value.state), row.paused, row.finished);
+		row.statusText = describeStatus(row, value.state);
 		if (value.state == lt::torrent_status::downloading && row.downloadRateBytes > 0)
 		{
 			const auto remaining = std::max<std::int64_t>(0, value.total_wanted - value.total_wanted_done);
@@ -360,18 +435,21 @@ bool TorrentListPresenter::matchesCategory(const TorrentRowDto &row, int filter)
 	case 0:
 		return true;
 	case 1:
-		return row.state == TorrentUiState::Downloading;
+		return row.state == TorrentUiState::Downloading || (row.state == TorrentUiState::Queued && !row.finished);
 	case 2:
-		return row.state == TorrentUiState::Seeding;
+		return row.state == TorrentUiState::Seeding || (row.state == TorrentUiState::Queued && row.finished);
 	case 3:
 		// A seeding torrent is complete too.
-		return row.state == TorrentUiState::Completed || row.state == TorrentUiState::Seeding;
+		return row.state == TorrentUiState::Completed || row.state == TorrentUiState::Seeding
+			|| (row.state == TorrentUiState::Queued && row.finished);
 	case 4:
 		return row.state == TorrentUiState::Paused;
 	case 5:
 		return row.active;
 	case 6:
 		return !row.active;
+	case 7:
+		return row.error;
 	default:
 		return true;
 	}
@@ -443,8 +521,8 @@ std::vector<CategoryDto> TorrentListPresenter::buildCategories()
 {
 	ensurePresentationCurrent();
 
-	const std::array<const char *, 7> labels = {
-		"All Torrents", "Downloading", "Seeding", "Completed", "Paused", "Active", "Inactive"};
+	const std::array<const char *, 8> labels = {
+		"All torrents", "Downloading", "Seeding", "Completed", "Paused", "Active", "Inactive", "With errors"};
 	std::vector<CategoryDto> categories;
 	categories.reserve(labels.size());
 	for (int id = 0; id < static_cast<int>(labels.size()); ++id)
@@ -544,5 +622,19 @@ TorrentBatchResult TorrentListPresenter::removeTorrents(const std::vector<std::s
 		result.failures.push_back({idForHash(failure.hash), failure.message});
 	reconcileSelection();
 	return result;
+}
+
+Result TorrentListPresenter::moveTorrents(const std::vector<std::string> &ids, const std::string &destination)
+{
+	Result first = Result::Success();
+	for (const auto &id : ids)
+	{
+		const auto hash = hashForId(id);
+		const Result moved = hash ? torrentManager.moveStorage(*hash, destination)
+			: Result::Failure(availabilityMessage(availabilityForId(id)), ResultCode::NotFound);
+		if (!moved && first)
+			first = moved;
+	}
+	return first;
 }
 } // namespace Presentation

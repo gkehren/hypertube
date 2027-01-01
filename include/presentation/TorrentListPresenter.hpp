@@ -26,7 +26,8 @@ enum class TorrentSortField
 	UploadRate,
 	Eta,
 	Seeds,
-	Peers
+	Peers,
+	Ratio
 };
 
 struct TorrentBatchFailure
@@ -54,10 +55,20 @@ public:
 	void setTextFilter(std::string filter);
 	const std::string &textFilter() const { return textFilter_; }
 	void setSort(TorrentSortField field, bool ascending);
+	TorrentSortField sortField() const { return sortField_; }
+	bool sortAscending() const { return sortAscending_; }
 	void setSelectedId(std::string id);
 	void selectVisibleId(const std::string &id, bool toggle, bool range);
 	void selectAllVisible();
+	// Moves the primary selection by some rows and returns the position of the new
+	// one, or -1 without rows. Extending keeps the range from the last row chosen
+	// on its own.
+	int moveSelection(int offset, bool extend);
 	void clearSelection();
+	// True when nothing in the selection is running or queued.
+	bool selectionPaused();
+	std::vector<std::string> allIds() const;
+	std::size_t totalCount() const { return registrySize(); }
 	void reconcileSelection();
 	const std::string &selectedId() const { return selectedId_; }
 	std::vector<std::string> selectedIds() const { return selectedIds_; }
@@ -72,6 +83,8 @@ public:
 	TorrentBatchResult executeCommand(const std::vector<std::string> &ids, TorrentCommand command);
 	Result removeTorrent(const std::string &id, TorrentRemovalMode mode);
 	TorrentBatchResult removeTorrents(const std::vector<std::string> &ids, TorrentRemovalMode mode);
+	// Starts moving the data of each torrent. Returns the first failure.
+	Result moveTorrents(const std::vector<std::string> &ids, const std::string &destination);
 	std::optional<lt::info_hash_t> hashForId(const std::string &id) const;
 	TorrentAvailabilityInfo availabilityForId(const std::string &id);
 	std::size_t registrySize() const { ensurePresentationCurrent(); return hashesById_.size(); }
@@ -86,7 +99,7 @@ private:
 		std::vector<TorrentRowDto> allRows;
 		std::unordered_map<std::string, std::size_t> indexById;
 		std::unordered_map<std::string, lt::info_hash_t> hashesById;
-		std::array<int, 7> categoryCounts{};
+		std::array<int, 8> categoryCounts{};
 	};
 
 	TorrentManager &torrentManager;

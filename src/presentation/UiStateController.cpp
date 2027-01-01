@@ -13,12 +13,7 @@ UiStateController::UiStateController(PreferencesController &preferencesControlle
 
 void UiStateController::request(UiStateSnapshot state)
 {
-	if (!pending_ && !inFlight_ && state.theme == committed_.theme
-		&& state.layout.sidebarWidth == committed_.layout.sidebarWidth
-		&& state.layout.bottomPanelHeight == committed_.layout.bottomPanelHeight
-		&& state.layout.sidebarCollapsed == committed_.layout.sidebarCollapsed
-		&& state.layout.selectedMainTab == committed_.layout.selectedMainTab
-		&& state.layout.selectedDetailsTab == committed_.layout.selectedDetailsTab)
+	if (!pending_ && !inFlight_ && state == committed_)
 		return;
 
 	// Apply immediately for a responsive preview, while the durable write is
@@ -65,20 +60,18 @@ Result UiStateController::startPendingSave()
 	return Result::Success();
 }
 
-void UiStateController::poll()
+std::optional<Result> UiStateController::poll()
 {
 	if (pending_ && !waitingForSave_ && std::chrono::steady_clock::now() >= deadline_)
 	{
 		const Result begin = startPendingSave();
 		if (!begin)
-			return;
+			return std::nullopt;
 	}
 
-	if (!waitingForSave_)
-		return;
 	const auto result = preferencesController_.pollSave();
 	if (!result)
-		return;
+		return std::nullopt;
 	if (preferencesController_.lastCompletedSaveKind() == PreferencesController::SaveKind::UiState)
 	{
 		if (*result)
@@ -90,14 +83,11 @@ void UiStateController::poll()
 		}
 		else
 			rollback(*result);
+		return std::nullopt;
 	}
-	else
-	{
-		// A network transaction may have completed before the queued UI write
-		// was started. Keep waiting for that write even if the network save failed.
-		if (!*result && errorCallback_)
-			errorCallback_(*result);
-	}
+	// A network transaction may have completed before the queued UI write
+	// was started. Keep waiting for that write even if the network save failed.
+	return result;
 }
 
 Result UiStateController::flush()

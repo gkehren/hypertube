@@ -4,6 +4,7 @@
 #include "SystemUtils.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
@@ -30,7 +31,7 @@ Result parseSpeedLimit(const std::string &value, int &bytesPerSecond)
 {
 	const auto first = value.find_first_not_of(" \t\r\n");
 	if (first == std::string::npos)
-		return Result::Failure("A speed limit is required; use 0 for unlimited", ResultCode::InvalidInput);
+		return Result::Failure("Write a speed, or 0 for no limit", ResultCode::InvalidInput);
 	const auto last = value.find_last_not_of(" \t\r\n");
 	const std::string trimmed = value.substr(first, last - first + 1);
 
@@ -42,11 +43,10 @@ Result parseSpeedLimit(const std::string &value, int &bytesPerSecond)
 	}
 	catch (...)
 	{
-		return Result::Failure("Speed limits must be a non-negative number followed by B/s, KiB/s, MiB/s, or GiB/s",
-			ResultCode::InvalidInput);
+		return Result::Failure("Write a speed such as 500 KB/s, or 0 for no limit", ResultCode::InvalidInput);
 	}
 	if (!std::isfinite(number) || number < 0.0)
-		return Result::Failure("Speed limits must be non-negative; use 0 for unlimited", ResultCode::InvalidInput);
+		return Result::Failure("A speed cannot be negative. Write 0 for no limit", ResultCode::InvalidInput);
 
 	std::string unit = trimmed.substr(numberLength);
 	unit.erase(std::remove_if(unit.begin(), unit.end(), [](unsigned char character) {
@@ -56,17 +56,21 @@ Result parseSpeedLimit(const std::string &value, int &bytesPerSecond)
 		return static_cast<char>(std::tolower(character));
 	});
 
+	// The interface writes KB for 1024 bytes everywhere, so KB and KiB are the
+	// same here. Anything else would change a value copied from the window.
+	if (unit.ends_with("/s"))
+		unit.resize(unit.size() - 2);
 	double multiplier = 1.0;
-	if (unit.empty() || unit == "b" || unit == "b/s")
+	if (unit.empty() || unit == "b")
 		multiplier = 1.0;
-	else if (unit == "kib" || unit == "kib/s")
+	else if (unit == "k" || unit == "kb" || unit == "kib")
 		multiplier = 1024.0;
-	else if (unit == "mib" || unit == "mib/s")
+	else if (unit == "m" || unit == "mb" || unit == "mib")
 		multiplier = 1024.0 * 1024.0;
-	else if (unit == "gib" || unit == "gib/s")
+	else if (unit == "g" || unit == "gb" || unit == "gib")
 		multiplier = 1024.0 * 1024.0 * 1024.0;
 	else
-		return Result::Failure("Speed limits must use B/s, KiB/s, MiB/s, or GiB/s", ResultCode::InvalidInput);
+		return Result::Failure("Write a speed in B/s, KB/s, MB/s or GB/s", ResultCode::InvalidInput);
 
 	const double scaled = number * multiplier;
 	if (!std::isfinite(scaled) || scaled > static_cast<double>(std::numeric_limits<int>::max()))
@@ -92,19 +96,19 @@ std::string formatSpeedLimit(std::int64_t bytesPerSecond)
 	if (value >= 1024LL * 1024LL * 1024LL)
 	{
 		amount /= 1024.0 * 1024.0 * 1024.0;
-		unit = "GiB/s";
+		unit = "GB/s";
 		unitMultiplier = 1024LL * 1024LL * 1024LL;
 	}
 	else if (value >= 1024LL * 1024LL)
 	{
 		amount /= 1024.0 * 1024.0;
-		unit = "MiB/s";
+		unit = "MB/s";
 		unitMultiplier = 1024LL * 1024LL;
 	}
 	else if (value >= 1024)
 	{
 		amount /= 1024.0;
-		unit = "KiB/s";
+		unit = "KB/s";
 		unitMultiplier = 1024;
 	}
 
@@ -132,17 +136,119 @@ std::string formatProgress(float progress)
 	return buffer;
 }
 
+std::string formatDuration(std::int64_t seconds)
+{
+	constexpr std::int64_t minute = 60;
+	constexpr std::int64_t hour = 60 * minute;
+	constexpr std::int64_t day = 24 * hour;
+	const auto pair = [seconds](std::int64_t unit, const char *name, std::int64_t part, const char *partName)
+	{
+		std::string text = std::to_string(seconds / unit) + name;
+		if (const std::int64_t rest = seconds % unit / part; rest > 0)
+			text += " " + std::to_string(rest) + partName;
+		return text;
+	};
+	seconds = std::max<std::int64_t>(0, seconds);
+	if (seconds >= 100 * day)
+		return std::to_string(seconds / day) + " d";
+	if (seconds >= day)
+		return pair(day, " d", hour, " h");
+	if (seconds >= hour)
+		return pair(hour, " h", minute, " min");
+	if (seconds >= minute)
+		return std::to_string(seconds / minute) + " min";
+	return std::to_string(seconds) + " s";
+}
+
 std::string formatEta(std::int64_t seconds)
 {
-	if (seconds < 0)
-		return "N/A";
-	if (seconds >= 24 * 60 * 60)
-		return std::to_string(seconds / (24 * 60 * 60)) + " days";
-	if (seconds >= 60 * 60)
-		return std::to_string(seconds / (60 * 60)) + " hours";
-	if (seconds >= 60)
-		return std::to_string(seconds / 60) + " minutes";
-	return std::to_string(seconds) + " seconds";
+	return seconds < 0 ? std::string() : formatDuration(seconds);
+}
+
+std::string formatDateTime(std::int64_t unixTime)
+{
+	std::tm local{};
+	if (unixTime <= 0 || !Utils::SystemUtils::getLocalTime(static_cast<std::time_t>(unixTime), local))
+		return {};
+	char buffer[32]{};
+	return std::strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M", &local) == 0 ? std::string() : std::string(buffer);
+}
+
+std::string formatShareRatio(double ratio)
+{
+	if (std::isinf(ratio))
+		return "∞";
+	char buffer[32]{};
+	std::snprintf(buffer, sizeof(buffer), "%.2f", std::isfinite(ratio) ? std::max(0.0, ratio) : 0.0);
+	return buffer;
+}
+
+Result parseShareRatio(const std::string &value, int &percent)
+{
+	constexpr double maximum = 100.0;
+	double ratio = -1.0;
+	std::size_t length = 0;
+	try
+	{
+		ratio = std::stod(value, &length);
+	}
+	catch (...)
+	{
+		length = 0;
+	}
+	if (length == 0 || value.find_first_not_of(" \t", length) != std::string::npos
+		|| !std::isfinite(ratio) || ratio < 0.0 || ratio > maximum)
+		return Result::Failure("The ratio must be a number from 0 to 100, such as 1.5", ResultCode::InvalidInput);
+	percent = static_cast<int>(std::lround(ratio * 100.0));
+	return Result::Success();
+}
+
+std::string formatShareRatioLimit(int percent)
+{
+	percent = std::max(0, percent);
+	std::string text = std::to_string(percent / 100);
+	if (const int rest = percent % 100; rest > 0)
+	{
+		text += rest < 10 ? ".0" : ".";
+		text += std::to_string(rest % 10 == 0 ? rest / 10 : rest);
+	}
+	return text;
+}
+
+Result parseTimeOfDay(const std::string &value, int &minutes)
+{
+	const Result failure = Result::Failure("Times must look like 23:30", ResultCode::InvalidInput);
+	const auto separator = value.find(':');
+	if (separator == std::string::npos)
+		return failure;
+	int hour = 0;
+	int minute = 0;
+	if (!parseWholeNumber("Hour", value.substr(0, separator), 0, 24, hour)
+		|| !parseWholeNumber("Minute", value.substr(separator + 1), 0, 59, minute)
+		|| value.size() - separator - 1 != 2 || (hour == 24 && minute != 0))
+		return failure;
+	minutes = hour % 24 * 60 + minute;
+	return Result::Success();
+}
+
+std::string formatTimeOfDay(int minutes)
+{
+	constexpr int minutesPerDay = 24 * 60;
+	minutes = (minutes % minutesPerDay + minutesPerDay) % minutesPerDay;
+	char buffer[16]{};
+	std::snprintf(buffer, sizeof(buffer), "%02d:%02d", minutes / 60, minutes % 60);
+	return buffer;
+}
+
+Result parseWholeNumber(const std::string &name, const std::string &value, int minimum, int maximum, int &number)
+{
+	int parsed = 0;
+	const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), parsed);
+	if (error != std::errc{} || end != value.data() + value.size() || parsed < minimum || parsed > maximum)
+		return Result::Failure(name + " must be a whole number from " + std::to_string(minimum) + " to "
+			+ std::to_string(maximum), ResultCode::InvalidInput);
+	number = parsed;
+	return Result::Success();
 }
 
 std::string formatUnixDate(std::int64_t unixTime)

@@ -57,6 +57,8 @@ struct PreferencesSettings
 		bool detailsCollapsed = false;
 		int sortField = 0;
 		bool sortAscending = true;
+
+		bool operator==(const UiLayout &) const = default;
 	} ui;
 };
 

@@ -1,4 +1,5 @@
-#include "renderer-benchmark-window.h"
+#include "MainWindowFactory.hpp"
+#include "sample_data.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -65,9 +66,8 @@ int main(int argc, char **argv)
 		return 2;
 	}
 
-	auto window = RendererBenchmarkWindow::create();
-	window->set_benchmark_width(1280.0f);
-	window->set_benchmark_height(760.0f);
+	auto window = SlintUi::createMainWindow();
+	SampleData::fill(*window);
 	window->window().set_size(slint::PhysicalSize { slint::Size<std::uint32_t> { 1280, 760 } });
 
 	constexpr unsigned warmupCycles = 12;
@@ -84,8 +84,8 @@ int main(int argc, char **argv)
 		if (completedCycles >= warmupCycles)
 			cycleTimes.push_back(std::chrono::duration<double, std::milli>(now - previousCycle).count());
 		previousCycle = now;
-		window->set_benchmark_theme(static_cast<Theme>(requestedCycle % 5));
-		window->set_benchmark_tab(requestedCycle % 2 == 0 ? AppTab::Torrents : AppTab::Logs);
+		window->global<Tokens>().set_theme(static_cast<Theme>(requestedCycle % 5));
+		window->global<AppState>().set_active_tab(requestedCycle % 2 == 0 ? AppTab::Torrents : AppTab::Logs);
 		window->window().request_redraw();
 		++requestedCycle;
 		++completedCycles;
