@@ -107,6 +107,23 @@ if(NOT TARGET LibtorrentRasterbar::torrent-rasterbar AND NOT TARGET libtorrent::
     endif()
 endif()
 
+# libtorrent exports TORRENT_USE_ASSERTS for Debug consumers, and it changes the
+# size of public structures. Packages such as Homebrew only ship a release
+# library, so using it in a Debug build corrupts memory. Keep the definition only
+# when the package also provides a debug library (for example vcpkg).
+foreach(libtorrent_target IN ITEMS LibtorrentRasterbar::torrent-rasterbar libtorrent::torrent-rasterbar)
+    if(TARGET ${libtorrent_target})
+        get_target_property(libtorrent_imported ${libtorrent_target} IMPORTED)
+        get_target_property(libtorrent_configurations ${libtorrent_target} IMPORTED_CONFIGURATIONS)
+        get_target_property(libtorrent_definitions ${libtorrent_target} INTERFACE_COMPILE_DEFINITIONS)
+        if(libtorrent_imported AND libtorrent_definitions AND NOT "DEBUG" IN_LIST libtorrent_configurations)
+            list(FILTER libtorrent_definitions EXCLUDE REGEX "CONFIG:Debug.*TORRENT_USE_ASSERTS")
+            set_target_properties(${libtorrent_target} PROPERTIES
+                INTERFACE_COMPILE_DEFINITIONS "${libtorrent_definitions}")
+        endif()
+    endif()
+endforeach()
+
 if(TARGET libtorrent::torrent-rasterbar AND NOT TARGET LibtorrentRasterbar::torrent-rasterbar)
     add_library(LibtorrentRasterbar::torrent-rasterbar ALIAS libtorrent::torrent-rasterbar)
 endif()
@@ -160,6 +177,10 @@ FetchContent_Declare(
     GIT_TAG v1.17.1
     SOURCE_SUBDIR api/cpp
 )
+# Slint reads the style while it is configured and otherwise picks its own.
+if(NOT SLINT_STYLE)
+    set(SLINT_STYLE "fluent-dark" CACHE STRING "Slint widget style used by the application and previews" FORCE)
+endif()
 FetchContent_MakeAvailable(Slint)
 
 add_compile_definitions(HYPERTUBE_VERSION="${PROJECT_VERSION}")
@@ -217,6 +238,7 @@ add_library(hypertube_utils STATIC
     src/utils/AppPaths.cpp
     src/utils/FileUtils.cpp
     src/utils/Logger.cpp
+    src/utils/SingleInstance.cpp
     src/utils/StringUtils.cpp
     src/utils/SystemUtils.cpp
 	src/utils/CredentialStore.cpp
@@ -347,10 +369,6 @@ target_link_libraries(hypertube_app PUBLIC
     CURL::libcurl
 )
 
-if(NOT SLINT_STYLE)
-    set(SLINT_STYLE "fluent-dark" CACHE STRING "Slint widget style used by the application and previews" FORCE)
-endif()
-
 add_executable(hypertube
         src/main.cpp
         src/ui/slint/SlintAppController.cpp
@@ -384,6 +402,10 @@ add_executable(hypertube
 
     if(WIN32)
         target_link_libraries(hypertube PRIVATE ole32)
+        if(MSVC)
+            # Makes arguments and narrow paths UTF-8, like the rest of the code.
+            target_sources(hypertube PRIVATE src/hypertube.manifest)
+        endif()
     endif()
 
     slint_target_sources(hypertube

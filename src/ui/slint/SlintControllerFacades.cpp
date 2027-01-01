@@ -6,6 +6,7 @@
 #include "SlintString.hpp"
 #include "utils/AppPaths.hpp"
 #include "utils/Logger.hpp"
+#include "utils/SingleInstance.hpp"
 #include "utils/TorrentIdentity.hpp"
 
 #include <algorithm>
@@ -111,13 +112,13 @@ void TorrentUiController::executeCommand(const std::string &id, UiTorrentCommand
 	const auto mapped = torrentCommand(command, valid);
 	if (!valid)
 	{
-		window_.set_startup_state(slint::SharedString("Unsupported torrent command"));
+		window_.set_notice(slint::SharedString("Unsupported torrent command"));
 		return;
 	}
 	const auto result = presenter_.executeCommand(id, mapped);
 	viewDirty_ = true;
 	if (!result)
-		window_.set_startup_state(SlintUi::toSharedString(result.message));
+		window_.set_notice(SlintUi::toSharedString(result.message));
 	refresh_();
 }
 
@@ -149,10 +150,10 @@ void TorrentUiController::confirmRemove(RemovalMode mode)
 		: TorrentRemovalMode::KeepAllFiles;
 	const auto result = presenter_.removeTorrent(pendingRemoveId_, removalMode);
 	if (!result.success)
-		window_.set_startup_state(SlintUi::toSharedString(result.message));
+		window_.set_notice(SlintUi::toSharedString(result.message));
 	else
 	{
-		window_.set_startup_state(slint::SharedString("Torrent removed"));
+		window_.set_notice(slint::SharedString("Torrent removed"));
 		if (presenter_.selectedId() == pendingRemoveId_)
 			presenter_.setSelectedId({});
 	}
@@ -195,7 +196,7 @@ void TorrentUiController::copyMagnet(const std::string &id)
 {
 	if (id.empty())
 	{
-		window_.set_startup_state(slint::SharedString("No torrent is selected"));
+		window_.set_notice(slint::SharedString("No torrent is selected"));
 		return;
 	}
 	if (!validateId(id))
@@ -206,7 +207,7 @@ void TorrentUiController::copyMagnet(const std::string &id)
 	presenter_.setSelectedId(id);
 	detailsPresenter_.setSelectedTorrent(hash);
 	const Result result = detailsPresenter_.copyMagnetUri();
-	window_.set_details_message(SlintUi::toSharedString(result ? "Magnet URI copied" : result.message));
+	window_.set_details_notice(SlintUi::toSharedString(result ? "Magnet URI copied" : result.message));
 }
 
 bool TorrentUiController::validateId(const std::string &id, bool allowLoading)
@@ -222,7 +223,7 @@ bool TorrentUiController::validateId(const std::string &id, bool allowLoading)
 		|| (allowLoading && availability.state == Presentation::TorrentAvailability::LoadingStatus)
 		|| availability.state == Presentation::TorrentAvailability::Error;
 	if (!accepted)
-		window_.set_startup_state(SlintUi::toSharedString(Presentation::availabilityMessage(availability)));
+		window_.set_notice(SlintUi::toSharedString(Presentation::availabilityMessage(availability)));
 	return accepted;
 }
 
@@ -268,9 +269,9 @@ SearchUiController::SearchUiController(Presentation::SearchPresenter &presenter,
 void SearchUiController::execute(const std::string &query)
 {
 	const auto result = presenter_.startSearch(query);
+	refreshSearch_();
 	if (!result)
 		window_.set_search_state_message(SlintUi::toSharedString(result.message));
-	refreshSearch_();
 }
 
 void SearchUiController::cancel()
@@ -282,9 +283,9 @@ void SearchUiController::cancel()
 void SearchUiController::loadMore()
 {
 	const auto result = presenter_.loadMore();
+	refreshSearch_();
 	if (!result)
 		window_.set_search_state_message(SlintUi::toSharedString(result.message));
-	refreshSearch_();
 }
 
 bool SearchUiController::select(const std::string &id)
@@ -372,19 +373,19 @@ void DetailsUiController::action(DetailsAction action)
 {
 	const auto result = action == DetailsAction::OpenContainingFolder
 		? presenter_.openContainingFolder() : presenter_.previewLargestMediaFile();
-	window_.set_details_message(SlintUi::toSharedString(result ? "Action requested" : result.message));
+	window_.set_details_notice(SlintUi::toSharedString(result ? "Action requested" : result.message));
 }
 
 void DetailsUiController::previewFile(int fileIndex)
 {
 	const auto result = presenter_.previewFile(fileIndex);
-	window_.set_details_message(SlintUi::toSharedString(result ? "Action requested" : result.message));
+	window_.set_details_notice(SlintUi::toSharedString(result ? "Action requested" : result.message));
 }
 
 void DetailsUiController::setFilePriority(int fileIndex, int priority)
 {
 	const auto result = presenter_.setFilePriority(fileIndex, priority);
-	window_.set_details_message(SlintUi::toSharedString(result ? "File priority updated" : result.message));
+	window_.set_details_notice(SlintUi::toSharedString(result ? "File priority updated" : result.message));
 	refresh_();
 }
 
@@ -397,7 +398,7 @@ void DetailsUiController::setSpeedLimits(const std::string &downloadLimit, const
 		result = parseSpeedLimit(uploadLimit, upload);
 	if (result)
 		result = presenter_.setSpeedLimits(download, upload);
-	window_.set_details_message(SlintUi::toSharedString(result ? "Speed limits updated" : result.message));
+	window_.set_details_notice(SlintUi::toSharedString(result ? "Speed limits updated" : result.message));
 	if (result)
 		refresh_();
 }
@@ -405,7 +406,7 @@ void DetailsUiController::setSpeedLimits(const std::string &downloadLimit, const
 void DetailsUiController::setSequential(bool enabled)
 {
 	const auto result = presenter_.setSequentialDownload(enabled);
-	window_.set_details_message(SlintUi::toSharedString(result ? "Sequential setting updated" : result.message));
+	window_.set_details_notice(SlintUi::toSharedString(result ? "Sequential setting updated" : result.message));
 	refresh_();
 }
 
@@ -537,6 +538,16 @@ void DialogCoordinator::openAddDialog()
 	window_.set_add_dialog_open(true);
 }
 
+void DialogCoordinator::openExternalItem(const std::string &item)
+{
+	openAddDialog();
+	if (Utils::isMagnetUri(item))
+		window_.set_add_magnet_uri(SlintUi::toSharedString(item));
+	else
+		window_.set_add_file_path(SlintUi::toSharedString(item));
+	window_.set_add_dialog_message(slint::SharedString("Opened from the system. Choose a destination and add it."));
+}
+
 void DialogCoordinator::addSelectedSearchResult(const std::string &id)
 {
 	auto addFrom = [this, &id](const auto &results)
@@ -585,7 +596,7 @@ void DialogCoordinator::submitMagnet(const std::string &magnet, const std::strin
 		return;
 	}
 	cancelAdd();
-	window_.set_startup_state(slint::SharedString("Magnet added"));
+	window_.set_notice(slint::SharedString("Magnet added"));
 	refresh_();
 }
 
@@ -608,7 +619,7 @@ void DialogCoordinator::submitTorrentFile(const std::string &path, const std::st
 		return;
 	}
 	cancelAdd();
-	window_.set_startup_state(slint::SharedString("Torrent file added"));
+	window_.set_notice(slint::SharedString("Torrent file added"));
 	refresh_();
 }
 
@@ -724,6 +735,6 @@ void AppShellController::focusSearch()
 
 void AppShellController::showAbout()
 {
-	window_.set_startup_state(slint::SharedString("Hypertube - Slint frontend"));
+	window_.set_notice(slint::SharedString("Hypertube - Slint frontend"));
 }
 } // namespace SlintUi

@@ -421,12 +421,11 @@ Result SearchEngine::performSearch(const SearchQuery &query, SearchResponse &res
 				if (searchCache.size() >= 100)
 					searchCache.clear();
 				searchCache[cacheKey] = CachedSearch{response, std::chrono::steady_clock::now() + std::chrono::minutes(5)};
-				return providerResult;
 			}
-			if (providerResult.code == ResultCode::Cancelled || !query.nextToken.empty())
-				return providerResult;
-			Utils::Logger::warning("search", "Active provider failed; falling back to torrents-csv: " + providerResult.message);
-			response = SearchResponse{};
+			else if (providerResult.code != ResultCode::Cancelled)
+				Utils::Logger::warning("search", "Active search provider failed: " + providerResult.message);
+			// Never send the query to another service: the user chose this one.
+			return providerResult;
 		}
 
 		std::string httpResponse;
@@ -469,6 +468,8 @@ Result SearchEngine::makeHttpRequest(const std::string &url, std::string &respon
 	int configuredProxyPort = 0;
 	{
 		std::lock_guard<std::mutex> lock(settingsMutex);
+		if (!blockReason.empty())
+			return Result::Failure(blockReason, ResultCode::InvalidInput);
 		timeout = timeoutSeconds;
 		retries = maxRetries;
 		useProxy = proxyEnabled;
@@ -934,6 +935,10 @@ Result SearchEngine::parseTorznabResponse(const std::string &response, SearchRes
 			const auto hashPosition = result.magnetUri.find("btih:");
 			if (hashPosition != std::string::npos && hashPosition + 45 <= result.magnetUri.size())
 				result.infoHash = result.magnetUri.substr(hashPosition + 5, 40);
+			// A v2 magnet carries a SHA-256 multihash, prefixed by 1220.
+			const auto v2Position = result.magnetUri.find("btmh:1220");
+			if (result.infoHash.empty() && v2Position != std::string::npos)
+				result.infoHash = result.magnetUri.substr(v2Position + 9, 64);
 		}
 		if (result.infoHash.empty())
 			result.infoHash = guidVal;
@@ -1109,9 +1114,16 @@ Result SearchEngine::setProxyConfig(bool enabled, const std::string &type, const
 		proxyPort = port;
 		proxyUsername = username;
 		proxyPassword = password;
+		blockReason.clear();
 	}
 	clearSearchCache();
 	return Result::Success();
+}
+
+void SearchEngine::blockRequests(const std::string &reason)
+{
+	std::lock_guard<std::mutex> lock(settingsMutex);
+	blockReason = reason;
 }
 
 Result SearchEngine::validateProxyConfig(bool enabled, const std::string &type, const std::string &host, int port)

@@ -67,9 +67,9 @@ The current settings schema is version 2. Version 1 files are migrated by adding
 | `settings.enable_dht` | boolean | Enable DHT peer discovery. |
 | `settings.enable_upnp` | boolean | Enable UPnP port mapping. |
 | `settings.enable_natpmp` | boolean | Enable NAT-PMP port mapping. |
-| `settings.search.torznab_enabled` | boolean | Use the configured Torznab endpoint, with torrents-csv fallback on initial-page failure. |
+| `settings.search.torznab_enabled` | boolean | Use the configured Torznab endpoint instead of torrents-csv. A failure is reported; the query is never sent to torrents-csv. |
 | `settings.search.torznab_url` | string | HTTP(S) Jackett/Prowlarr Torznab endpoint. |
-| `settings.proxy.enabled` | boolean | Route both search HTTP and BitTorrent traffic through the proxy. |
+| `settings.proxy.enabled` | boolean | Route both search HTTP and BitTorrent traffic through the proxy. If the proxy settings are invalid at startup, the application stays offline until they are fixed in Preferences. |
 | `settings.proxy.type` | string | `socks5` or `http`. |
 | `settings.proxy.host` | string | Proxy hostname or IP address. |
 | `settings.proxy.port` | integer | Proxy port from 1 to 65535. |
@@ -77,7 +77,7 @@ The current settings schema is version 2. Version 1 files are migrated by adding
 
 Torznab API keys and proxy passwords are not stored in this file. Preferences writes them to Windows Credential Manager, macOS Keychain, or Linux Secret Service. Linux needs the `secret-tool` command and an unlocked keyring. `HYPERTUBE_TORZNAB_API_KEY` remains a startup-only fallback when no stored Torznab key exists.
 
-Older unversioned configurations are treated as version 0 and migrated to the current structure. Missing defaults are filled by `ConfigManager`; invalid values do not replace a valid backup candidate with defaults without first attempting recovery.
+Older unversioned configurations are treated as version 0 and migrated to the current structure. Missing defaults are filled by `ConfigManager`, and a setting with an unusable type is replaced by its default without discarding the others. Proxy settings are the exception: if they cannot be read, the proxy stays enabled rather than being silently turned off, and the application stays offline when no usable host remains; invalid values do not replace a valid backup candidate with defaults without first attempting recovery.
 
 ## `torrents.json`
 
@@ -97,7 +97,7 @@ Torrent restoration state has this shape:
 }
 ```
 
-`magnet_uri` identifies a magnet torrent, `save_path` identifies the data directory, `torrent_path` is optional when the torrent was added from a file, and `resume_data` is bounded hex-encoded libtorrent fast-resume state. Invalid resume data is ignored while a valid magnet or torrent-file identity remains usable. Torrent state is refreshed periodically and once more during orderly shutdown.
+`magnet_uri` identifies a magnet torrent, `save_path` identifies the data directory, `torrent_path` is optional when the torrent was added from a file, and `resume_data` is bounded hex-encoded libtorrent fast-resume state. `resume_data` also embeds the torrent metadata, so a completed torrent can seed again without waiting for peers. A torrent that cannot be restored, for example because its drive is missing, stays in the file and is retried at the next start. Invalid resume data is ignored while a valid magnet or torrent-file identity remains usable. Torrent state is refreshed periodically and once more during orderly shutdown.
 
 ## Favorites and history
 
@@ -105,7 +105,7 @@ Favorites and search history are persisted through the settings configuration. `
 
 ## Atomic writes and recovery
 
-Configuration saves use a temporary file, flush it, retain the previous valid file as `<path>.bak`, and replace the target. On startup, the primary file is tried first, followed by the backup when the primary is missing, malformed, or fails schema validation.
+Configuration saves use a temporary file, flush it, retain the previous valid file as `<path>.bak`, and replace the target. On startup, the primary file is tried first, followed by the backup when the primary is missing, malformed, or fails schema validation. If neither torrent list can be read, both files are renamed with a `.corrupt-<timestamp>` suffix instead of being overwritten. If they cannot be renamed, the torrent list is not saved until they can.
 
 Recovery behavior:
 

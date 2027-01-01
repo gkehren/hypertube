@@ -47,7 +47,7 @@ export component DetailsView inherits Rectangle {
 		if (root.selected-tab == DetailsTab.general): ScrollView {
 			VerticalBox {
 				Text { text: root.name == "" ? "Select a torrent" : root.name; color: ThemeTokens.foreground; font-size: 18px; wrap: word-wrap; }
-				Rectangle { height: 20px; background: ThemeTokens.border; border-radius: 5px; Rectangle { width: max(0px, min(parent.width, parent.width * root.progress)); height: parent.height; background: ThemeTokens.accent; border-radius: 5px; } Text { text: root.progress-label; color: ThemeTokens.foreground; horizontal-alignment: center; vertical-alignment: center; } }
+				Rectangle { height: 20px; background: ThemeTokens.border; border-radius: 5px; Rectangle { x: 0; width: max(0px, min(parent.width, parent.width * root.progress)); height: parent.height; background: ThemeTokens.accent; border-radius: 5px; } Text { text: root.progress-label; color: ThemeTokens.foreground; horizontal-alignment: center; vertical-alignment: center; } }
 				HorizontalBox { Text { text: "Status"; color: ThemeTokens.muted-foreground; width: 90px; } Text { text: root.state-label; color: ThemeTokens.foreground; width: 180px; } Text { text: "Size"; color: ThemeTokens.muted-foreground; width: 70px; } Text { text: root.size-label; color: ThemeTokens.foreground; } }
 				HorizontalBox { Text { text: "Download"; color: ThemeTokens.muted-foreground; width: 90px; } Text { text: root.download-rate-label; color: ThemeTokens.foreground; width: 180px; } Text { text: "Upload"; color: ThemeTokens.muted-foreground; width: 70px; } Text { text: root.upload-rate-label + "  ETA " + root.eta-label; color: ThemeTokens.foreground; } }
 				Text { text: root.save-path; color: ThemeTokens.muted-foreground; wrap: no-wrap; overflow: elide; }

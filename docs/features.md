@@ -11,10 +11,11 @@ but the user-facing flow, persistence, or hardening is incomplete.
 | UI | Slint shell, torrent table, selection, sorting, details, search, preferences, and logs | Implemented | `src/ui/slint/SlintAppController.cpp`, `ui/` | Screen-reader and platform runtime validation remain ongoing. |
 | UI | File, magnet, preferences, and search keyboard shortcuts | Implemented | Slint callbacks and `SlintAppController` | Shortcuts are suppressed while editing text. |
 | Torrents | Add `.torrent` files and magnet links | Implemented | `TorrentManager`, `DialogService` | Metadata acquisition is network-dependent for magnets. |
+| Torrents | Open magnets and `.torrent` files from the command line, with a single running instance | Implemented | `SingleInstance`, `SlintAppController` | No installer registers file or magnet associations on Windows or macOS. |
 | Torrents | BitTorrent v1/v2 identity and duplicate prevention | Implemented | `TorrentManager`, `torrent_tests` | Hybrid torrents follow libtorrent identity semantics. |
 | Torrents | Pause, resume, force-start, recheck, queue, reannounce, sequential, file priority, speed limits, and removal | Implemented | `SlintAppController`, `TorrentManager` | Removal behavior depends on the selected mode. |
 | Torrents | Progress, speed, peers, seeds, ETA, status, files, trackers, and details | Implemented | Status and detail snapshots | External tracker and peer behavior varies by torrent. |
-| Torrents | Open data location, copy magnet, media preview, and context actions | Implemented | `SystemOpener`, `SystemUtils`, Slint actions | OS integration varies by platform. |
+| Torrents | Open data location, copy magnet, media preview, and context actions | Implemented | `SystemOpener`, `SystemUtils`, Slint actions | OS integration varies by platform. Scripts, HTML, SVG, and XML files are not previewable because the default application may execute them. |
 | Torrents | Category filters | Implemented | Slint category model and `TorrentManager` | Categories are based on current torrent status. |
 | Search | torrents-csv and configurable Torznab search | Implemented | `SearchEngine`, Preferences, `search_tests` | Jackett/Prowlarr remains an external local service. |
 | Search | Pagination, deduplication, stable sorting, URL encoding, cancellation, and history | Implemented | `SearchEngine`, Slint search models | One active search is supported at a time. |

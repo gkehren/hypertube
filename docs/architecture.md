@@ -41,6 +41,8 @@ flushing UI layout state, and completing pending preference transactions).
 between `TorrentRefreshCoordinator`, `DetailsRefreshCoordinator`,
 `SearchRefreshCoordinator`, `LogRefreshCoordinator`, and
 `NotificationController`; each coordinator owns its revision and cadence.
+Periodic refreshes update models in place and only where rows differ, because
+any model or property change redraws the window.
 Specialized Slint views cover the shell, torrent table, details, search,
 preferences, and diagnostics. Rendering and UI mutation stay on the main thread
 while blocking service work runs behind owned asynchronous snapshots.
@@ -59,9 +61,10 @@ configuration, proxy configuration, alert polling, and cached status.
 ### SearchEngine
 
 `SearchEngine` owns provider registration, active-provider selection, HTTP
-search, pagination, cancellation, history, favorites, retries, fallback, and a
-bounded in-memory cache. Search requests validate TLS peers and hosts, encode
-query parameters, and expose cancellation to the cURL progress callback.
+search, pagination, cancellation, history, favorites, retries, and a bounded
+in-memory cache. A failing provider is reported, never replaced by another one.
+Search requests validate TLS peers and hosts, encode query parameters, and
+expose cancellation to the cURL progress callback.
 
 ### ConfigManager
 

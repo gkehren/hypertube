@@ -7,8 +7,10 @@
 #include <iostream>
 #include <cstdlib>
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <system_error>
+#include <type_traits>
 #include <unordered_map>
 
 namespace
@@ -54,6 +56,30 @@ bool decodeHex(const std::string &encoded, std::vector<char> &data)
 	return true;
 }
 
+bool hasCompatibleType(const json &value, const json &reference)
+{
+	return value.type() == reference.type() || (value.is_number() && reference.is_number());
+}
+
+// Read an optional field, leaving the destination unchanged when the stored
+// value has an unexpected type.
+template <typename T>
+void readField(const json &source, const char *key, T &destination)
+{
+	const auto field = source.find(key);
+	if (field == source.end())
+		return;
+	if constexpr (std::is_same_v<T, std::string>)
+	{
+		if (field->is_string())
+			destination = field->template get<std::string>();
+	}
+	else if (field->is_number())
+		destination = field->template get<T>();
+}
+
+// Fill missing values, and replace values whose type cannot be used. Unknown
+// keys and valid user values are preserved.
 void applyMissingDefaults(json &target, const json &defaults)
 {
 	if (!target.is_object() || !defaults.is_object())
@@ -62,6 +88,11 @@ void applyMissingDefaults(json &target, const json &defaults)
 	{
 		if (!target.contains(key))
 			target[key] = value;
+		else if (!hasCompatibleType(target[key], value))
+		{
+			Utils::Logger::warning("config", "Setting '" + key + "' has an invalid type; using its default value");
+			target[key] = value;
+		}
 		else if (target[key].is_object() && value.is_object())
 			applyMissingDefaults(target[key], value);
 	}
@@ -149,30 +180,50 @@ void ConfigManager::workerLoop()
 
 		// Perform I/O outside the queue lock. A temporary file and backup keep
 		// the last valid configuration usable after an interruption or crash.
-		std::string errorMessage;
 		Result result = Result::Success();
-		if (!writeJsonAtomically(req.path, req.data, errorMessage))
+		try
 		{
-			std::cerr << "Failed to save configuration '" << req.path << "': " << errorMessage << std::endl;
-			Utils::Logger::error("config", "Failed to save '" + req.path + "': " + errorMessage);
-			result = Result::Failure(errorMessage, ResultCode::Storage, true);
+			std::string errorMessage;
+			if (req.torrents)
+				result = writeTorrentList(req.path, *req.torrents);
+			else if (!writeJsonAtomically(req.path, req.data, errorMessage))
+				result = Result::Failure(errorMessage, ResultCode::Storage, true);
+		}
+		catch (const std::exception &e)
+		{
+			result = Result::Failure(e.what(), ResultCode::Storage);
+		}
+		if (!result)
+		{
+			std::cerr << "Failed to save configuration '" << req.path << "': " << result.message << std::endl;
+			Utils::Logger::error("config", "Failed to save '" + req.path + "': " + result.message);
 		}
 		if (req.completion)
 			req.completion->set_value(result);
 
-		activeJobs--;
+		{
+			// Under the mutex, or waitForAsyncOperations() can miss the wakeup.
+			std::lock_guard<std::mutex> lock(queueMutex);
+			activeJobs--;
+		}
 		queueCv.notify_all();
 	}
 }
 
 SaveHandle ConfigManager::enqueueSave(const std::string& path, json data)
 {
+	return enqueue({path, std::move(data), nullptr, std::nullopt});
+}
+
+SaveHandle ConfigManager::enqueue(SaveRequest request)
+{
 	auto completion = std::make_shared<std::promise<Result>>();
 	SaveHandle handle = completion->get_future().share();
 	{
 		std::lock_guard<std::mutex> lock(queueMutex);
 		activeJobs++;
-		saveQueue.push({path, std::move(data), completion});
+		request.completion = completion;
+		saveQueue.push(std::move(request));
 	}
 	queueCv.notify_one();
 	return handle;
@@ -302,7 +353,7 @@ Result ConfigManager::load(const std::string &path, bool fullConfig)
 		if (fullConfig)
 		{
 			// Check if config needs migration
-			int currentVersion = config.contains("version") ? config["version"].get<int>() : 0;
+			int currentVersion = config.contains("version") && config["version"].is_number_integer() ? config["version"].get<int>() : 0;
 			if (currentVersion < CURRENT_CONFIG_VERSION)
 			{
 				migrateConfigUnlocked(currentVersion, CURRENT_CONFIG_VERSION);
@@ -390,10 +441,32 @@ Result ConfigManager::commitPreferences(const PreferencesSettings &settings)
 	return Result::Success();
 }
 
-void ConfigManager::saveTorrents(const std::vector<PersistedTorrent> &torrents)
+void ConfigManager::saveTorrents(std::vector<PersistedTorrent> torrents)
 {
-	json torrentsJson;
+	// Resume data embeds the torrent metadata and can be large: the save worker
+	// encodes it, so that the calling UI thread never waits.
+	enqueue({Utils::AppPaths::torrentsConfigPath().string(), {}, nullptr, std::move(torrents)});
+}
+
+Result ConfigManager::writeTorrentList(const std::string &path, const std::vector<PersistedTorrent> &torrents)
+{
+	std::string unreadableList;
+	{
+		std::lock_guard<std::mutex> lock(configMutex);
+		unreadableList = pendingQuarantine;
+	}
+	if (!unreadableList.empty())
+	{
+		// Writing now would destroy the only copy of the previous list.
+		const Result quarantine = quarantineTorrents(unreadableList);
+		if (!quarantine)
+			return Result::Failure("The torrent list is not saved, to preserve the previous one. " + quarantine.message,
+				ResultCode::Storage, true);
+	}
+
+	json torrentsJson = json::array();
 	std::unordered_map<std::string, std::string> previousResumeData;
+	if (std::any_of(torrents.begin(), torrents.end(), [](const auto &torrent) { return torrent.resumeData.empty(); }))
 	{
 		std::lock_guard<std::mutex> lock(configMutex);
 		if (config.contains("torrents") && config["torrents"].is_array())
@@ -418,15 +491,25 @@ void ConfigManager::saveTorrents(const std::vector<PersistedTorrent> &torrents)
 		else if (auto previous = previousResumeData.find(torrent.magnetUri); previous != previousResumeData.end())
 			torrentEntry["resume_data"] = previous->second;
 
-		torrentsJson.push_back(torrentEntry);
+		torrentsJson.push_back(std::move(torrentEntry));
 	}
 	json torrentsFile;
 	{
 		std::lock_guard<std::mutex> lock(configMutex);
+		std::error_code error;
+		if (path == lastWrittenTorrentsPath && config.contains("torrents") && config["torrents"] == torrentsJson
+			&& std::filesystem::exists(path, error))
+			return Result::Success();
 		config["torrents"] = torrentsJson;
-		torrentsFile = {{"version", 2}, {"torrents", config["torrents"]}};
 	}
-	enqueueSave(Utils::AppPaths::torrentsConfigPath().string(), std::move(torrentsFile));
+	torrentsFile = {{"version", 2}};
+	torrentsFile["torrents"] = std::move(torrentsJson);
+	lastWrittenTorrentsPath.clear();
+	std::string errorMessage;
+	if (!writeJsonAtomically(path, torrentsFile, errorMessage))
+		return Result::Failure(errorMessage, ResultCode::Storage, true);
+	lastWrittenTorrentsPath = path;
+	return Result::Success();
 }
 
 Result ConfigManager::loadTorrents(const std::string &path, std::vector<TorrentConfigData> &outTorrents)
@@ -459,6 +542,10 @@ Result ConfigManager::loadTorrents(const std::string &path, std::vector<TorrentC
 				loadError = "Invalid torrents configuration: root must be an object";
 				continue;
 			}
+			// Older versions wrote null for an empty list. Rejecting it would
+			// bring removed torrents back from the backup.
+			if (candidateConfig.contains("torrents") && candidateConfig["torrents"].is_null())
+				candidateConfig["torrents"] = json::array();
 			if (candidateConfig.contains("torrents") && !candidateConfig["torrents"].is_array())
 			{
 				loadError = "Invalid torrents configuration: 'torrents' must be an array";
@@ -536,6 +623,31 @@ Result ConfigManager::loadTorrents(const std::string &path, std::vector<TorrentC
 		outTorrents.clear();
 		return Result::Failure("Error processing torrents: " + std::string(e.what()));
 	}
+}
+
+Result ConfigManager::quarantineTorrents(const std::string &path)
+{
+	const auto suffix = ".corrupt-" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+	std::string failures;
+	for (const std::string &candidate : {path, path + ".bak"})
+	{
+		std::error_code error;
+		if (!std::filesystem::exists(candidate, error))
+			continue;
+		std::filesystem::rename(candidate, candidate + suffix, error);
+		if (error)
+			failures += (failures.empty() ? "" : "; ") + candidate + ": " + error.message();
+		else
+			Utils::Logger::warning("config", "Unreadable torrent list kept as: " + candidate + suffix);
+	}
+	{
+		// Until this succeeds, torrent saves retry it instead of writing.
+		std::lock_guard<std::mutex> lock(configMutex);
+		pendingQuarantine = failures.empty() ? std::string() : path;
+	}
+	if (!failures.empty())
+		return Result::Failure("Unable to set aside the unreadable torrent list: " + failures, ResultCode::Storage);
+	return Result::Success();
 }
 
 json ConfigManager::getConfig() const
@@ -800,9 +912,27 @@ void ConfigManager::ensureDefaultConfigUnlocked()
 	}
 
 	// Ensure settings section exists
-	if (!config.contains("settings"))
+	if (!config.contains("settings") || !config["settings"].is_object())
 	{
 		config["settings"] = json::object();
+	}
+
+	// The generic repair below would silently disable a proxy whose state cannot
+	// be read, and expose direct connections. Keep it enabled instead: with no
+	// usable host, the application then stays offline.
+	if (config["settings"].contains("proxy"))
+	{
+		auto &proxy = config["settings"]["proxy"];
+		if (!proxy.is_object())
+		{
+			Utils::Logger::error("config", "The proxy settings are unreadable; network access stays disabled until they are fixed in Preferences");
+			proxy = {{"enabled", true}, {"host", ""}};
+		}
+		else if (proxy.contains("enabled") && !proxy["enabled"].is_boolean())
+		{
+			Utils::Logger::error("config", "The proxy activation setting is unreadable; the proxy is treated as enabled");
+			proxy["enabled"] = true;
+		}
 	}
 
 	// Fill nested defaults without replacing valid user-owned values or unknown keys.
@@ -931,29 +1061,28 @@ void ConfigManager::loadFavoritesAndHistory(std::vector<TorrentSearchResult> &fa
 	{
 		for (const auto &favJson : configSnapshot["favorites"])
 		{
+			if (!favJson.is_object())
+			{
+				Utils::Logger::warning("config", "Skipping a non-object favorite entry");
+				continue;
+			}
 			TorrentSearchResult fav;
-			if (favJson.contains("name"))
-				fav.name = favJson["name"];
-			if (favJson.contains("magnet_uri"))
-				fav.magnetUri = favJson["magnet_uri"];
-			if (favJson.contains("info_hash"))
-				fav.infoHash = favJson["info_hash"];
-			if (favJson.contains("size_bytes"))
-				fav.sizeBytes = favJson["size_bytes"];
-			if (favJson.contains("seeders"))
-				fav.seeders = favJson["seeders"];
-			if (favJson.contains("leechers"))
-				fav.leechers = favJson["leechers"];
-			if (favJson.contains("date_uploaded"))
-				fav.dateUploaded = favJson["date_uploaded"];
-			if (favJson.contains("category"))
-				fav.category = favJson["category"];
-			if (favJson.contains("created_unix"))
-				fav.createdUnix = favJson["created_unix"];
-			if (favJson.contains("scraped_date"))
-				fav.scrapedDate = favJson["scraped_date"];
-			if (favJson.contains("completed"))
-				fav.completed = favJson["completed"];
+			readField(favJson, "name", fav.name);
+			readField(favJson, "magnet_uri", fav.magnetUri);
+			readField(favJson, "info_hash", fav.infoHash);
+			readField(favJson, "size_bytes", fav.sizeBytes);
+			readField(favJson, "seeders", fav.seeders);
+			readField(favJson, "leechers", fav.leechers);
+			readField(favJson, "date_uploaded", fav.dateUploaded);
+			readField(favJson, "category", fav.category);
+			readField(favJson, "created_unix", fav.createdUnix);
+			readField(favJson, "scraped_date", fav.scrapedDate);
+			readField(favJson, "completed", fav.completed);
+			if (fav.name.empty() && fav.magnetUri.empty() && fav.infoHash.empty())
+			{
+				Utils::Logger::warning("config", "Skipping an unusable favorite entry");
+				continue;
+			}
 			favorites.push_back(fav);
 		}
 	}

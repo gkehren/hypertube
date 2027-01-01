@@ -99,7 +99,9 @@ std::string torrentStateToString(int state, bool paused, bool finished)
 {
 	if (paused)
 		return "Paused";
-	if (finished)
+	// libtorrent also flags a seeding torrent as finished.
+	constexpr int seeding = 5;
+	if (finished && state != seeding)
 		return "Finished";
 
 	// libtorrent's state enum is intentionally mapped at the presenter boundary.

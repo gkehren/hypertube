@@ -162,10 +162,10 @@ std::vector<TorrentRowDto> TorrentListPresenter::buildUnfilteredRows()
 		row.commandsAvailable = true;
 		if (row.paused)
 			row.state = TorrentUiState::Paused;
-		else if (row.finished)
-			row.state = TorrentUiState::Completed;
 		else if (value.state == lt::torrent_status::seeding)
 			row.state = TorrentUiState::Seeding;
+		else if (row.finished)
+			row.state = TorrentUiState::Completed;
 		else if (value.state == lt::torrent_status::downloading || value.state == lt::torrent_status::downloading_metadata)
 			row.state = TorrentUiState::Downloading;
 		else
@@ -202,7 +202,8 @@ bool TorrentListPresenter::matchesCategory(const TorrentRowDto &row) const
 	case 2:
 		return row.state == TorrentUiState::Seeding;
 	case 3:
-		return row.state == TorrentUiState::Completed;
+		// A seeding torrent is complete too.
+		return row.state == TorrentUiState::Completed || row.state == TorrentUiState::Seeding;
 	case 4:
 		return row.state == TorrentUiState::Paused;
 	case 5:

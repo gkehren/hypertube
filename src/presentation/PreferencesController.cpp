@@ -342,7 +342,6 @@ Result PreferencesController::applyRuntime(const PreferencesSettings &settings)
 		themeCallback(settings.theme);
 	torrentManager.setDownloadSpeedLimit(settings.downloadSpeedLimit);
 	torrentManager.setUploadSpeedLimit(settings.uploadSpeedLimit);
-	torrentManager.configureDiscovery(settings.enableDht, settings.enableUpnp, settings.enableNatPmp);
 
 	const std::string &proxyPassword = runtimeProxyCredential_;
 	torrentManager.setProxyConfig(settings.proxyHost, settings.proxyPort, settings.proxyUsername, proxyPassword,
@@ -351,6 +350,9 @@ Result PreferencesController::applyRuntime(const PreferencesSettings &settings)
 		settings.proxyHost, settings.proxyPort, settings.proxyUsername, proxyPassword);
 	if (!searchProxy)
 		return searchProxy;
+	// As at startup, no discovery traffic may precede the proxy.
+	torrentManager.configureDiscovery(settings.enableDht, settings.enableUpnp, settings.enableNatPmp);
+	torrentManager.startNetwork();
 
 	if (settings.torznabEnabled)
 	{

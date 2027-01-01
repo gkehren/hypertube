@@ -287,6 +287,36 @@ TEST_F(SearchEngineTest, CustomProviderCanBeSelected) {
     EXPECT_EQ(engine.getActiveSearchProvider(), "local-fixture");
 }
 
+TEST_F(SearchEngineTest, ProviderFailureIsReportedWithoutQueryingAnotherService) {
+	// A refused local port stands in for torrents-csv, so that a fallback
+	// would surface as a connection error instead of the provider's message.
+	engine.setApiUrl("http://127.0.0.1:1/search");
+	engine.setMaxRetries(1);
+	int calls = 0;
+	ASSERT_TRUE(engine.registerSearchProvider(
+		"failing-fixture",
+		[&](const SearchQuery &, SearchResponse &, const std::function<bool()> &) {
+			++calls;
+			return Result::Failure("Bad API key", ResultCode::Unavailable);
+		}));
+	ASSERT_TRUE(engine.setActiveSearchProvider("failing-fixture"));
+
+	SearchResponse response;
+	const Result result = engine.searchTorrents(SearchQuery("private query"), response);
+	EXPECT_FALSE(result);
+	EXPECT_EQ(result.message, "Bad API key");
+	EXPECT_EQ(calls, 1);
+}
+
+TEST_F(SearchEngineTest, ReadsV2HashFromTorznabMagnet) {
+	const std::string hash(64, 'b');
+	SearchResponse response;
+	ASSERT_TRUE(parseTorznab("<rss><channel><item><title>v2</title><link>magnet:?xt=urn:btmh:1220" + hash
+		+ "</link></item></channel></rss>", response));
+	ASSERT_EQ(response.torrents.size(), 1u);
+	EXPECT_EQ(response.torrents.front().infoHash, hash);
+}
+
 TEST_F(SearchEngineTest, ReusesBoundedCacheForIdenticalProviderQuery) {
 	int calls = 0;
 	ASSERT_TRUE(engine.registerSearchProvider(

@@ -31,10 +31,6 @@ Result App::initialize()
 		std::cerr << "Warning: " << settingsLoadResult.message << std::endl;
 	torrentManager_.setDownloadSpeedLimit(settingsConfigManager_.getDownloadSpeedLimit());
 	torrentManager_.setUploadSpeedLimit(settingsConfigManager_.getUploadSpeedLimit());
-	torrentManager_.configureDiscovery(
-		settingsConfigManager_.getEnableDHT(),
-		settingsConfigManager_.getEnableUPnP(),
-		settingsConfigManager_.getEnableNATPMP());
 	const auto proxyCred = Utils::CredentialStore::load("proxy_password");
 	const bool proxyEnabled = settingsConfigManager_.getProxyEnabled();
 	const std::string proxyType = settingsConfigManager_.getProxyType();
@@ -46,8 +42,24 @@ Result App::initialize()
 		proxyEnabled ? (proxyType == "http" ? 2 : 1) : 0);
 	Result searchProxyResult = searchEngine_.setProxyConfig(
 		proxyEnabled, proxyType, proxyHost, proxyPort, proxyUsername, proxyPassword);
-	if (!searchProxyResult)
-		Utils::Logger::warning("search", "Proxy configuration was ignored: " + searchProxyResult.message);
+	if (proxyEnabled && !searchProxyResult)
+	{
+		// The user asked for a proxy: stay offline rather than connect directly.
+		// Applying valid preferences starts the network.
+		const std::string reason = "The proxy is enabled but its configuration is invalid: "
+			+ searchProxyResult.message + ". Check Preferences.";
+		Utils::Logger::error("app", reason + " Network access is disabled.");
+		searchEngine_.blockRequests(reason);
+	}
+	else
+	{
+		// Discovery and listening start only once the proxy is in place.
+		torrentManager_.configureDiscovery(
+			settingsConfigManager_.getEnableDHT(),
+			settingsConfigManager_.getEnableUPnP(),
+			settingsConfigManager_.getEnableNATPMP());
+		torrentManager_.startNetwork();
+	}
 	if (settingsConfigManager_.getTorznabEnabled())
 	{
 		const auto apiKeyCred = Utils::CredentialStore::load("torznab_api_key");
@@ -55,10 +67,19 @@ Result App::initialize()
 		const std::string apiKey = apiKeyCred.hasSecret() ? apiKeyCred.secret : (environmentApiKey ? environmentApiKey : "");
 		Result providerResult = searchEngine_.configureTorznabProvider(
 			settingsConfigManager_.getTorznabUrl(), apiKey);
-		if (providerResult)
-			searchEngine_.setActiveSearchProvider("torznab");
-		else
-			Utils::Logger::warning("search", "Torznab configuration was ignored: " + providerResult.message);
+		if (!providerResult)
+		{
+			// Report the problem on each search instead of sending the queries
+			// to a service the user did not choose.
+			const std::string reason = "Torznab is enabled but its configuration is invalid: "
+				+ providerResult.message + ". Check Preferences.";
+			Utils::Logger::error("search", reason);
+			searchEngine_.registerSearchProvider("torznab",
+				[reason](const SearchQuery &, SearchResponse &, const std::function<bool()> &) {
+					return Result::Failure(reason, ResultCode::InvalidInput);
+				});
+		}
+		searchEngine_.setActiveSearchProvider("torznab");
 	}
 
 	// Load torrents configuration
@@ -78,6 +99,10 @@ Result App::initialize()
 	else
 	{
 		std::cerr << "Warning: " << torrentsLoadResult.message << std::endl;
+		Utils::Logger::error("config", torrentsLoadResult.message);
+		Result quarantineResult = torrentsConfigManager_.quarantineTorrents(torrentsConfigPath.string());
+		if (!quarantineResult)
+			Utils::Logger::error("config", quarantineResult.message);
 	}
 
 	// Load favorites and search history

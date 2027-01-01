@@ -15,7 +15,9 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace SlintUi
@@ -79,7 +81,7 @@ public:
 		MainWindow &window, int &selectedTab, std::vector<Presentation::TorrentRowDto> &visibleRows);
 	void refresh(AppTab activeTab);
 	void reset();
-	void clearSelection();
+	void clearSelection(const std::string &message = "Select a torrent");
 	void clearDetailsContentPreservingSelection(const std::string &id, const std::string &name, const std::string &message);
 
 private:
@@ -92,6 +94,7 @@ private:
 	std::vector<Presentation::TorrentRowDto> &visibleRows_;
 	std::uint64_t lastRevision_ = 0;
 	std::string lastTorrentId_;
+	std::optional<std::pair<int, int>> shownLimits_;
 	int lastTab_ = -1;
 	std::chrono::steady_clock::time_point lastRefresh_{};
 };
@@ -107,8 +110,5 @@ private:
 	Utils::SystemUtils::SystemOpener &opener_;
 	Presentation::TorrentListPresenter &presenter_;
 	MainWindow &window_;
-	std::chrono::steady_clock::time_point deadline_{};
-	std::string message_;
-	bool targetsDetails_ = false;
 };
 } // namespace SlintUi

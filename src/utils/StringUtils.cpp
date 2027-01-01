@@ -167,7 +167,10 @@ namespace Utils {
 
     std::string formatMagnetUri(const std::string &infoHash, const std::string &name)
     {
-        std::string magnet = "magnet:?xt=urn:btih:" + infoHash;
+        // A 64-digit hash is a v2 SHA-256 hash. It uses the multihash form,
+        // where 12 is SHA-256 and 20 is its length in bytes.
+        const bool isV2 = infoHash.size() == 64;
+        std::string magnet = (isV2 ? "magnet:?xt=urn:btmh:1220" : "magnet:?xt=urn:btih:") + infoHash;
         if (!name.empty())
         {
             magnet += "&dn=" + urlEncode(name);

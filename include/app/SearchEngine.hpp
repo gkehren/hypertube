@@ -112,6 +112,8 @@ public:
 	void setMaxRetries(int retries);
 	Result setProxyConfig(bool enabled, const std::string &type, const std::string &host,
 		int port, const std::string &username = "", const std::string &password = "");
+	// Refuses every request until a valid proxy configuration is set.
+	void blockRequests(const std::string &reason);
 	static Result validateProxyConfig(bool enabled, const std::string &type, const std::string &host, int port);
 
 	// Status
@@ -129,6 +131,7 @@ private:
 	int proxyPort = 1080;
 	std::string proxyUsername;
 	std::string proxyPassword;
+	std::string blockReason;
 	std::atomic<bool> searching;
 	std::atomic<bool> cancelRequested;
 	std::atomic<bool> shuttingDown{false};

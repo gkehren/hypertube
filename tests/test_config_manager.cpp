@@ -4,8 +4,13 @@
 #include <random>
 #include <thread>
 #include <atomic>
+#include <iterator>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 #include "../include/app/ConfigManager.hpp"
 #include "AppPaths.hpp"
+#include "SearchEngine.hpp"
 
 namespace fs = std::filesystem;
 
@@ -596,4 +601,150 @@ TEST_F(ConfigManagerTest, DurableWriteFileBackupRecoveryOnTargetCorruption)
 	std::vector<TorrentConfigData> loaded;
 	ASSERT_TRUE(manager.loadTorrents(target.string(), loaded));
 	EXPECT_EQ(loaded.size(), 0u);
+}
+
+TEST_F(ConfigManagerTest, RemovingLastTorrentDoesNotRestoreItFromBackup)
+{
+	Utils::AppPaths::setOverrideExecutableDirectory(testDir);
+	std::ofstream(testDir / "portable.mode") << "";
+	const std::string torrentPath = Utils::AppPaths::torrentsConfigPath().string();
+
+	ConfigManager writer;
+	writer.saveTorrents({{"magnet:?xt=urn:btih:1234567890abcdef1234567890abcdef12345678", "/tmp/downloads", "", {}}});
+	writer.saveTorrents({});
+	writer.waitForAsyncOperations();
+	Utils::AppPaths::resetPortableCache();
+
+	json saved;
+	std::ifstream(torrentPath) >> saved;
+	EXPECT_TRUE(saved["torrents"].is_array());
+	ConfigManager reader;
+	std::vector<TorrentConfigData> loaded;
+	ASSERT_TRUE(reader.loadTorrents(torrentPath, loaded));
+	EXPECT_TRUE(loaded.empty());
+}
+
+TEST_F(ConfigManagerTest, NullTorrentListFromOlderVersionsIsEmpty)
+{
+	const auto path = testDir / "torrents.json";
+	std::ofstream(path) << R"({"version": 2, "torrents": null})";
+	std::ofstream(path.string() + ".bak")
+		<< R"({"version": 2, "torrents": [{"magnet_uri": "magnet:?xt=urn:btih:abc", "save_path": "/tmp"}]})";
+
+	ConfigManager manager;
+	std::vector<TorrentConfigData> loaded;
+	ASSERT_TRUE(manager.loadTorrents(path.string(), loaded));
+	EXPECT_TRUE(loaded.empty());
+}
+
+TEST_F(ConfigManagerTest, WronglyTypedSettingsFallBackWithoutLosingValidOnes)
+{
+	const auto path = testDir / "settings.json";
+	std::ofstream(path) << R"({
+		"version": "2",
+		"settings": {
+			"speed_limits": {"download": 4096, "upload": 0},
+			"download_path": 12,
+			"enable_dht": "yes",
+			"enable_upnp": false,
+			"search": [],
+			"proxy": {"enabled": "no", "host": "proxy.test", "port": "1080"},
+			"unknown": "kept"
+		},
+		"favorites": [42, {"name": 42}, {"name": "valid", "seeders": "many", "size_bytes": 7}]
+	})";
+
+	ConfigManager manager;
+	ASSERT_TRUE(manager.load(path.string()));
+	EXPECT_EQ(manager.getConfigVersion(), 2);
+	EXPECT_EQ(manager.getDownloadPath(), "~/Downloads");
+	EXPECT_TRUE(manager.getEnableDHT());
+	EXPECT_FALSE(manager.getTorznabEnabled());
+	// An unreadable proxy state must never turn into direct connections.
+	EXPECT_TRUE(manager.getProxyEnabled());
+	EXPECT_EQ(manager.getProxyPort(), 1080);
+	EXPECT_NO_THROW(manager.getPreferencesSettings());
+
+	// Valid neighbours are untouched.
+	EXPECT_EQ(manager.getDownloadSpeedLimit(), 4096);
+	EXPECT_FALSE(manager.getEnableUPnP());
+	EXPECT_EQ(manager.getProxyHost(), "proxy.test");
+	EXPECT_EQ(manager.getConfig()["settings"]["unknown"], "kept");
+
+	std::vector<TorrentSearchResult> favorites;
+	std::vector<std::string> history;
+	ASSERT_NO_THROW(manager.loadFavoritesAndHistory(favorites, history));
+	ASSERT_EQ(favorites.size(), 1u);
+	EXPECT_EQ(favorites.front().name, "valid");
+	EXPECT_EQ(favorites.front().seeders, 0);
+	EXPECT_EQ(favorites.front().sizeBytes, 7u);
+}
+
+#ifndef _WIN32
+TEST_F(ConfigManagerTest, UnreadableTorrentListIsNotOverwrittenWhenItCannotBeRenamed)
+{
+	if (geteuid() == 0)
+		GTEST_SKIP() << "Directory permissions do not apply to root";
+	Utils::AppPaths::setOverrideExecutableDirectory(testDir);
+	std::ofstream(testDir / "portable.mode") << "";
+	const auto path = Utils::AppPaths::torrentsConfigPath();
+	Utils::AppPaths::resetPortableCache();
+	fs::create_directories(path.parent_path());
+	std::ofstream(path) << "{ broken";
+
+	ConfigManager manager;
+	fs::permissions(path.parent_path(), fs::perms::owner_read | fs::perms::owner_exec);
+	const Result quarantine = manager.quarantineTorrents(path.string());
+	fs::permissions(path.parent_path(), fs::perms::owner_all);
+	ASSERT_FALSE(quarantine);
+
+	Utils::AppPaths::setOverrideExecutableDirectory(testDir);
+	manager.saveTorrents({});
+	manager.waitForAsyncOperations();
+	Utils::AppPaths::resetPortableCache();
+
+	// The save retried the rename first, so the old content survives.
+	bool kept = false;
+	for (const auto &entry : fs::directory_iterator(path.parent_path()))
+	{
+		if (entry.path().filename().string().find("torrents.json.corrupt-") != 0)
+			continue;
+		std::ifstream file(entry.path());
+		kept = std::string(std::istreambuf_iterator<char>(file), {}) == "{ broken";
+	}
+	EXPECT_TRUE(kept);
+	json saved;
+	std::ifstream(path) >> saved;
+	EXPECT_TRUE(saved["torrents"].is_array());
+}
+#endif
+
+TEST_F(ConfigManagerTest, UnchangedTorrentListIsNotRewritten)
+{
+	Utils::AppPaths::setOverrideExecutableDirectory(testDir);
+	std::ofstream(testDir / "portable.mode") << "";
+	const auto path = Utils::AppPaths::torrentsConfigPath();
+	const PersistedTorrent torrent{"magnet:?xt=urn:btih:1234567890abcdef1234567890abcdef12345678", "/tmp/a", "", {'x'}};
+	ConfigManager manager;
+	manager.saveTorrents({torrent});
+	manager.waitForAsyncOperations();
+	const auto past = fs::last_write_time(path) - std::chrono::hours(1);
+	fs::last_write_time(path, past);
+	const auto written = fs::last_write_time(path);
+
+	manager.saveTorrents({torrent});
+	manager.waitForAsyncOperations();
+	EXPECT_EQ(fs::last_write_time(path), written);
+
+	// A change, or a deleted file, is written again.
+	auto moved = torrent;
+	moved.savePath = "/tmp/b";
+	manager.saveTorrents({moved});
+	manager.waitForAsyncOperations();
+	EXPECT_NE(fs::last_write_time(path), written);
+	fs::remove(path);
+	manager.saveTorrents({moved});
+	manager.waitForAsyncOperations();
+	EXPECT_TRUE(fs::exists(path));
+	Utils::AppPaths::resetPortableCache();
 }

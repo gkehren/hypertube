@@ -124,6 +124,9 @@ public:
 		DialogService &dialogs, MainWindow &window, std::function<void()> refresh);
 
 	void openAddDialog();
+	// Shows a magnet URI or a .torrent path received from the system. Adding it
+	// still needs the user's confirmation, since any web page can send one.
+	void openExternalItem(const std::string &item);
 	void addSelectedSearchResult(const std::string &id);
 	void submitMagnet(const std::string &magnet, const std::string &savePath);
 	void submitTorrentFile(const std::string &path, const std::string &savePath);

@@ -81,7 +81,7 @@ torrent model, in addition to long, Unicode, loading, error, v2, and hybrid exam
 Persistence tests cover malformed data, migrations, backup recovery, atomic
 writes, concurrent updates, and orderly worker shutdown. Search tests cover
 provider errors, cancellation, pagination, URL encoding, proxy validation,
-fallback, and cache behavior. UI boundary tests cover snapshot consistency,
+provider isolation, and cache behavior. UI boundary tests cover snapshot consistency,
 callback lifetime, model revisions, and non-blocking refresh behavior.
 
 Native file and directory pickers are OS-boundary calls from the Slint callback

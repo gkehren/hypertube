@@ -230,12 +230,46 @@ void SlintAppController::start()
 		notificationController_->drain();
 	});
 	autosaveTimer.start(slint::TimerMode::Repeated, std::chrono::seconds(30), [this] { autosave(); });
+	externalItemTimer_.start(slint::TimerMode::Repeated, std::chrono::milliseconds(500), [this] {
+		if (const auto items = externalItemSource_ ? externalItemSource_() : std::nullopt)
+		{
+			queueExternalItems(*items);
+			window->window().set_minimized(false);
+		}
+		showNextExternalItem();
+	});
+	showNextExternalItem();
+}
+
+void SlintAppController::queueExternalItems(const std::vector<std::string> &items)
+{
+	constexpr std::size_t maxQueuedItems = 100;
+	for (const auto &item : items)
+	{
+		if (externalItems_.size() >= maxQueuedItems)
+		{
+			Utils::Logger::warning("app", "Too many items to open; the remaining ones were ignored");
+			return;
+		}
+		externalItems_.push_back(item);
+	}
+}
+
+void SlintAppController::showNextExternalItem()
+{
+	// Never replace a dialog the user is filling in.
+	if (externalItems_.empty() || window->get_add_dialog_open() || window->get_remove_dialog_open())
+		return;
+	const std::string item = std::move(externalItems_.front());
+	externalItems_.pop_front();
+	dialogCoordinator_->openExternalItem(item);
 }
 
 Result SlintAppController::stop()
 {
 	refreshTimer.stop();
 	autosaveTimer.stop();
+	externalItemTimer_.stop();
 	started = false;
 
 	Result result = uiStateController.flush();
@@ -272,11 +306,11 @@ void SlintAppController::refresh()
 			? "Preferences saved" : saveResult->message));
 	}
 
-	if (const auto snapshotRes = app.torrentManager().pollPersistenceSnapshot())
+	if (auto snapshotRes = app.torrentManager().pollPersistenceSnapshot())
 	{
 		if (snapshotRes->success)
 		{
-			app.torrentsConfigManager().saveTorrents(snapshotRes->torrents);
+			app.torrentsConfigManager().saveTorrents(std::move(snapshotRes->torrents));
 		}
 		else
 		{
