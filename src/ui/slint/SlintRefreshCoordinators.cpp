@@ -1,6 +1,7 @@
 #include "SlintRefreshCoordinators.hpp"
 
 #include "Logger.hpp"
+#include "ModelSync.hpp"
 #include "SlintString.hpp"
 
 #include <algorithm>
@@ -22,11 +23,11 @@ void TorrentRefreshCoordinator::refresh(AppTab activeTab)
 	const auto revision = manager_.getStatusRevision();
 	if (revision != lastStatusRevision_ || viewDirty_)
 	{
-		while (categories_->row_count() > 0)
-			categories_->erase(categories_->row_count() - 1);
+		std::vector<CategoryRow> categories;
 		for (const auto &category : presenter_.buildCategories())
-			categories_->push_back(CategoryRow{static_cast<TorrentCategory>(category.id),
+			categories.push_back(CategoryRow{static_cast<TorrentCategory>(category.id),
 				SlintUi::toSharedString(category.label), category.count});
+		syncModel(*categories_, categories);
 		window_.set_categories(categories_);
 		if (activeTab == AppTab::Torrents)
 		{
@@ -67,11 +68,11 @@ void SearchRefreshCoordinator::forceRefresh()
 	window_.set_search_rows(results_.model());
 	favorites_.update(presenter_.buildResultRows(true));
 	window_.set_favorite_rows(favorites_.model());
-	while (recent_->row_count() > 0)
-		recent_->erase(recent_->row_count() - 1);
+	std::vector<slint::SharedString> recent;
 	const auto history = engine_.getSearchHistory();
 	for (std::size_t index = 0; index < history.size() && index < 5; ++index)
-		recent_->push_back(SlintUi::toSharedString(history[index]));
+		recent.push_back(SlintUi::toSharedString(history[index]));
+	syncModel(*recent_, recent);
 	window_.set_recent_searches(recent_);
 	window_.set_search_loading(presenter_.isSearching());
 	window_.set_search_can_load_more(presenter_.hasMore() && !presenter_.query().empty());
@@ -118,10 +119,10 @@ void DetailsRefreshCoordinator::reset()
 	lastTab_ = -1;
 }
 
-void DetailsRefreshCoordinator::clearSelection()
+void DetailsRefreshCoordinator::clearSelection(const std::string &message)
 {
 	detailsPresenter_.setSelectedTorrent(std::nullopt);
-	clear("Select a torrent");
+	clear(message);
 }
 
 void DetailsRefreshCoordinator::clearDetailsContentPreservingSelection(
@@ -204,8 +205,7 @@ void DetailsRefreshCoordinator::refresh(AppTab activeTab)
 		if (availability.state == Presentation::TorrentAvailability::InvalidId)
 			Presentation::logInvalidTorrentId(selectedId, torrentPresenter_.collectionRevision(),
 				torrentPresenter_.registrySize());
-		clearSelection();
-		window_.set_details_message(SlintUi::toSharedString(Presentation::availabilityMessage(availability)));
+		clearSelection(Presentation::availabilityMessage(availability));
 		return;
 	}
 
@@ -257,9 +257,11 @@ void DetailsRefreshCoordinator::refresh(AppTab activeTab)
 		window_.set_selected_upload_limit(slint::SharedString());
 		shownLimits_.reset();
 	}
-	const auto availabilityText = Presentation::availabilityMessage(availability);
-	window_.set_details_message(availabilityText.empty()
-		? slint::SharedString("General") : SlintUi::toSharedString(availabilityText));
+	// Publish the message once: an intermediate value redraws the window on
+	// every refresh, even when the final text is unchanged.
+	std::string message = Presentation::availabilityMessage(availability);
+	if (message.empty())
+		message = "General";
 	if (selectedTab_ >= 1 && selectedTab_ <= 3)
 	{
 		const auto section = detailsPresenter_.buildSection(detailsPresenter_.selectedTab());
@@ -269,12 +271,13 @@ void DetailsRefreshCoordinator::refresh(AppTab activeTab)
 		if (changed && selectedTab_ == 2) model_.updatePeers(section.peers);
 		if (changed && selectedTab_ == 3) model_.updateTrackers(section.trackers);
 		lastRevision_ = section.revision;
-		if (!section.message.empty()) window_.set_details_message(SlintUi::toSharedString(section.message));
-		else if (section.state == Presentation::DetailsState::Loading) window_.set_details_message(slint::SharedString("Loading details..."));
-		else if (section.files.empty() && section.peers.empty() && section.trackers.empty()) window_.set_details_message(slint::SharedString("No details available"));
+		if (!section.message.empty()) message = section.message;
+		else if (section.state == Presentation::DetailsState::Loading) message = "Loading details...";
+		else if (section.files.empty() && section.peers.empty() && section.trackers.empty()) message = "No details available";
 	}
 	else if (selectedTab_ == 4)
-		window_.set_details_message(slint::SharedString("Settings ready"));
+		message = "Settings ready";
+	window_.set_details_message(SlintUi::toSharedString(message));
 	lastTorrentId_ = selectedRow->id;
 	lastTab_ = selectedTab_;
 }

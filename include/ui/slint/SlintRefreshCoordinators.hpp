@@ -81,7 +81,7 @@ public:
 		MainWindow &window, int &selectedTab, std::vector<Presentation::TorrentRowDto> &visibleRows);
 	void refresh(AppTab activeTab);
 	void reset();
-	void clearSelection();
+	void clearSelection(const std::string &message = "Select a torrent");
 	void clearDetailsContentPreservingSelection(const std::string &id, const std::string &name, const std::string &message);
 
 private:

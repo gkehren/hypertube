@@ -158,6 +158,48 @@ TEST(SlintControllerTest, RefreshKeepsActionResultsVisible)
 	EXPECT_EQ(text(fixture.window->get_notice()), "Torrent removed");
 }
 
+struct ModelChanges : slint::private_api::ModelChangeListener
+{
+	void row_added(size_t, size_t count) override { added += count; }
+	void row_removed(size_t, size_t count) override { removed += count; }
+	void row_changed(size_t) override { ++changed; }
+	void reset() override { ++resets; }
+
+	std::size_t added = 0, removed = 0, changed = 0, resets = 0;
+};
+
+TEST(SlintControllerTest, StatusRefreshLeavesUnchangedCategoriesAlone)
+{
+	DetailsFixture fixture;
+	auto categories = std::make_shared<slint::VectorModel<CategoryRow>>();
+	SlintModelAdapter model;
+	bool dirty = false;
+	SlintUi::TorrentRefreshCoordinator torrents(fixture.manager, fixture.torrentPresenter, model, categories,
+		*fixture.window, dirty, fixture.rows);
+	torrents.refresh(AppTab::Torrents);
+	ASSERT_EQ(categories->row_count(), 7U);
+
+	// A new status revision with the same content must not touch the model:
+	// each notification redraws the window.
+	const auto changes = std::make_shared<ModelChanges>();
+	categories->attach_peer(changes);
+	dirty = true;
+	torrents.refresh(AppTab::Torrents);
+	EXPECT_EQ(changes->added + changes->removed + changes->changed + changes->resets, 0U);
+
+	// A different count updates its own row only.
+	const auto expected = *categories->row_data(0);
+	auto outdated = expected;
+	outdated.count += 1;
+	categories->set_row_data(0, outdated);
+	changes->changed = 0;
+	dirty = true;
+	torrents.refresh(AppTab::Torrents);
+	EXPECT_EQ(changes->changed, 1U);
+	EXPECT_EQ(changes->added + changes->removed + changes->resets, 0U);
+	EXPECT_EQ(*categories->row_data(0), expected);
+}
+
 class UnusedDialogService : public DialogService
 {
 public:
