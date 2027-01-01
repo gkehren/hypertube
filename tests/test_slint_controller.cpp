@@ -1,10 +1,17 @@
 #include <gtest/gtest.h>
 
+#include "ConfigManager.hpp"
 #include "DetailsModelAdapter.hpp"
 #include "DialogService.hpp"
 #include "SlintControllerFacades.hpp"
 #include "SlintRefreshCoordinators.hpp"
 #include "presentation/TorrentAddController.hpp"
+#include "SearchEngine.hpp"
+#include "SlintRefreshCoordinators.hpp"
+#include "SlintControllerFacades.hpp"
+#include "TorrentManager.hpp"
+#include "presentation/PreferencesController.hpp"
+#include "presentation/UiStateController.hpp"
 #include "presentation/TorrentListPresenter.hpp"
 
 #include <chrono>
@@ -50,7 +57,7 @@ TEST(SlintControllerTest, RowCallbackSelectsTorrentAndPublishesDetails)
 	int selectedTab = 0;
 	SlintUi::DetailsRefreshCoordinator coordinator(torrentPresenter, detailsPresenter, detailsModel,
 		*window, selectedTab, visibleRows);
-	window->on_select_torrent([&](const slint::SharedString &sharedId)
+	window->on_select_torrent([&](const slint::SharedString &sharedId, bool, bool)
 	{
 		const std::string id(sharedId.begin(), sharedId.end());
 		torrentPresenter.setSelectedId(id);
@@ -58,7 +65,7 @@ TEST(SlintControllerTest, RowCallbackSelectsTorrentAndPublishesDetails)
 		coordinator.refresh(AppTab::Torrents);
 	});
 
-	window->invoke_select_torrent(slint::SharedString(expectedId));
+	window->invoke_select_torrent(slint::SharedString(expectedId), false, false);
 	EXPECT_EQ(torrentPresenter.selectedId(), expectedId);
 	const auto selectedId = window->get_selected_torrent_id();
 	const auto selectedName = window->get_selected_torrent_name();
@@ -119,7 +126,9 @@ struct DetailsFixture
 	SlintUi::DetailsRefreshCoordinator coordinator{torrentPresenter, detailsPresenter, detailsModel,
 		*window, selectedTab, rows};
 	SlintUi::DetailsUiController controller{detailsPresenter, *window,
-		[this] { coordinator.refresh(AppTab::Torrents); }, selectedTab, [this] { coordinator.reset(); }, {}};
+		[this] { coordinator.refresh(AppTab::Torrents); }, selectedTab, [this] { coordinator.reset(); }, {},
+		[this](Presentation::UiNotification notification) { notifications.push_back(std::move(notification)); }};
+	std::vector<Presentation::UiNotification> notifications;
 };
 
 TEST(SlintControllerTest, RefreshKeepsTheSpeedLimitBeingTyped)
@@ -135,14 +144,15 @@ TEST(SlintControllerTest, RefreshKeepsTheSpeedLimitBeingTyped)
 	EXPECT_EQ(text(fixture.window->get_selected_download_limit()), "5000");
 }
 
-TEST(SlintControllerTest, RefreshKeepsActionResultsVisible)
+TEST(SlintControllerTest, ActionResultsAreNotificationsAndLeavePageStateAlone)
 {
 	DetailsFixture fixture;
+	const auto pageState = text(fixture.window->get_details_message());
 	fixture.controller.setSpeedLimits("not a number", "0");
-	const auto error = text(fixture.window->get_details_notice());
-	EXPECT_FALSE(error.empty());
-	fixture.waitForNextRefresh();
-	EXPECT_EQ(text(fixture.window->get_details_notice()), error);
+	ASSERT_EQ(fixture.notifications.size(), 1U);
+	EXPECT_EQ(fixture.notifications.back().severity, Presentation::NotificationSeverity::Error);
+	EXPECT_FALSE(fixture.notifications.back().message.empty());
+	EXPECT_EQ(text(fixture.window->get_details_message()), pageState);
 
 	auto categories = std::make_shared<slint::VectorModel<CategoryRow>>();
 	SlintModelAdapter model;
@@ -150,12 +160,15 @@ TEST(SlintControllerTest, RefreshKeepsActionResultsVisible)
 	SlintUi::TorrentRefreshCoordinator torrents(fixture.manager, fixture.torrentPresenter, model, categories,
 		*fixture.window, dirty, fixture.rows);
 	std::string pendingRemove = fixture.rows.front().id;
+	std::vector<std::string> pendingRemoveIds;
 	auto sort = Presentation::TorrentSortField::Queue;
 	bool ascending = true;
 	SlintUi::TorrentUiController controller(fixture.torrentPresenter, *fixture.window, fixture.detailsPresenter,
-		[&] { torrents.refresh(AppTab::Torrents); }, {}, sort, ascending, dirty, pendingRemove);
+		[&] { torrents.refresh(AppTab::Torrents); }, {}, sort, ascending, dirty, pendingRemove, pendingRemoveIds,
+		[&](Presentation::UiNotification notification) { fixture.notifications.push_back(std::move(notification)); });
 	controller.confirmRemove(RemovalMode::KeepFiles);
-	EXPECT_EQ(text(fixture.window->get_notice()), "Torrent removed");
+	ASSERT_EQ(fixture.notifications.size(), 2U);
+	EXPECT_EQ(fixture.notifications.back().severity, Presentation::NotificationSeverity::Success);
 }
 
 struct ModelChanges : slint::private_api::ModelChangeListener
@@ -215,7 +228,7 @@ TEST(SlintControllerTest, ExternalItemsWaitForConfirmationInTheAddDialog)
 	Presentation::PreferencesController preferences(app.torrentManager(), app.searchEngine(), app.settingsConfigManager());
 	Presentation::SearchPresenter search(app.searchEngine());
 	UnusedDialogService dialogs;
-	SlintUi::DialogCoordinator coordinator(app, addController, preferences, search, dialogs, *window, [] {});
+	SlintUi::DialogCoordinator coordinator(app, addController, preferences, search, dialogs, *window, [] {}, {});
 
 	const std::string magnet = "magnet:?xt=urn:btih:1111222233334444555566667777888899990000";
 	coordinator.openExternalItem(magnet);
@@ -227,5 +240,36 @@ TEST(SlintControllerTest, ExternalItemsWaitForConfirmationInTheAddDialog)
 	EXPECT_EQ(text(window->get_add_file_path()), "/tmp/file.torrent");
 	EXPECT_TRUE(text(window->get_add_magnet_uri()).empty());
 	EXPECT_TRUE(app.torrentManager().getTorrentSnapshot().empty());
+}
+
+TEST(SlintControllerTest, ProxyTestSkipsTorznabValidation)
+{
+	TorrentManager torrentManager;
+	SearchEngine searchEngine;
+	ConfigManager configManager;
+	Presentation::PreferencesController preferences(torrentManager, searchEngine, configManager);
+	Presentation::UiStateController uiState(preferences, {});
+	auto window = MainWindow::create();
+	SlintUi::PreferencesUiController controller(preferences, uiState, *window, [] {
+		return Presentation::UiStateSnapshot();
+	});
+
+	window->set_preference_download_limit(slint::SharedString("0"));
+	window->set_preference_upload_limit(slint::SharedString("0"));
+	window->set_preference_torznab_enabled(true);
+	window->set_preference_torznab_url(slint::SharedString("not-a-url"));
+	window->set_preference_proxy_enabled(true);
+	window->set_preference_proxy_type(slint::SharedString("http"));
+	window->set_preference_proxy_host(slint::SharedString("127.0.0.1"));
+	window->set_preference_proxy_port(slint::SharedString("1"));
+
+	controller.testProxyConnection();
+
+	EXPECT_TRUE(window->get_preference_test_running());
+	const auto stateMessage = window->get_preferences_state_message();
+	EXPECT_EQ(std::string(stateMessage.begin(), stateMessage.end()), "Testing proxy connection...");
+
+	controller.cancelConnectionTest();
+	preferences.waitForConnectionTest();
 }
 } // namespace
