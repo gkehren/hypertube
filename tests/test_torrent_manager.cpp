@@ -341,6 +341,192 @@ TEST_F(TorrentManagerTest, ReportsFinishedTorrentEvent)
 	EXPECT_TRUE(found);
 }
 
+TEST_F(TorrentManagerTest, OnlyATorrentSeenDownloadingReportsACompletion)
+{
+	TorrentManager manager;
+	ASSERT_TRUE(manager.addTorrent(writeCompleteTorrent().string(), (testDirectory / "downloads").string()));
+	ASSERT_TRUE(waitForSeeding(manager));
+	bool found = false;
+	for (int attempt = 0; attempt < 300 && !found; ++attempt)
+	{
+		for (const auto &event : manager.drainEvents())
+		{
+			if (event.message.rfind("Torrent finished", 0) != 0)
+				continue;
+			found = true;
+			// Its data was already there: nothing has just been downloaded.
+			EXPECT_EQ(event.type, TorrentEventType::Log);
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	EXPECT_TRUE(found);
+}
+
+TEST_F(TorrentManagerTest, AddOptionsStartATorrentPausedAndSequential)
+{
+	TorrentManager manager;
+	TorrentAddOptions options;
+	options.startPaused = true;
+	options.sequential = true;
+	ASSERT_TRUE(manager.addTorrent(writeTorrentFile().string(), (testDirectory / "downloads").string(), options));
+	const auto flags = manager.getTorrentSnapshot().front().handle.flags();
+	EXPECT_TRUE(flags & lt::torrent_flags::paused);
+	EXPECT_FALSE(flags & lt::torrent_flags::auto_managed);
+	EXPECT_TRUE(flags & lt::torrent_flags::sequential_download);
+}
+
+TEST_F(TorrentManagerTest, InspectsATorrentFileWithoutAddingIt)
+{
+	TorrentFileSummary summary;
+	ASSERT_TRUE(TorrentManager::inspectTorrentFile(writeTorrentFile().string(), summary));
+	EXPECT_EQ(summary.name, "fixture");
+	EXPECT_EQ(summary.totalSize, 1);
+	EXPECT_EQ(summary.fileCount, 1);
+
+	const auto invalid = testDirectory / "invalid.torrent";
+	std::ofstream(invalid) << "not a torrent";
+	EXPECT_EQ(TorrentManager::inspectTorrentFile(invalid.string(), summary).code, ResultCode::InvalidInput);
+}
+
+TEST_F(TorrentManagerTest, EditsTheTrackerList)
+{
+	TorrentManager manager(TorrentManager::NetworkStart::Deferred);
+	ASSERT_TRUE(manager.addTorrent(writeTorrentFile().string(), (testDirectory / "downloads").string()));
+	const auto torrent = manager.getTorrentSnapshot().front();
+	const std::string url = "udp://tracker.invalid:6969/announce";
+
+	EXPECT_EQ(manager.addTracker(torrent.hash, "file:///etc/passwd").code, ResultCode::InvalidInput);
+	EXPECT_EQ(manager.addTracker(torrent.hash, "http://").code, ResultCode::InvalidInput);
+	EXPECT_EQ(manager.addTracker(torrent.hash, "http://a b/announce").code, ResultCode::InvalidInput);
+	ASSERT_TRUE(manager.addTracker(torrent.hash, url));
+	EXPECT_EQ(manager.addTracker(torrent.hash, url).code, ResultCode::Duplicate);
+	ASSERT_EQ(torrent.handle.trackers().size(), 1U);
+
+	ASSERT_TRUE(manager.removeTracker(torrent.hash, url));
+	EXPECT_TRUE(torrent.handle.trackers().empty());
+	EXPECT_EQ(manager.removeTracker(torrent.hash, url).code, ResultCode::NotFound);
+}
+
+TEST_F(TorrentManagerTest, SetsThePriorityOfEveryFile)
+{
+	TorrentManager manager(TorrentManager::NetworkStart::Deferred);
+	ASSERT_TRUE(manager.addTorrent(writeTorrentFile().string(), (testDirectory / "downloads").string()));
+	const auto torrent = manager.getTorrentSnapshot().front();
+	ASSERT_TRUE(manager.setAllFilePriorities(torrent.hash, 0));
+	bool applied = false;
+	for (int attempt = 0; attempt < 200 && !applied; ++attempt)
+	{
+		const auto priorities = torrent.handle.get_file_priorities();
+		applied = priorities.size() == 1 && priorities.front() == lt::dont_download;
+		if (!applied)
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	EXPECT_TRUE(applied);
+	EXPECT_EQ(manager.setAllFilePriorities(torrent.hash, 8).code, ResultCode::InvalidInput);
+}
+
+TEST_F(TorrentManagerTest, OverviewDescribesThePiecesOfACompleteTorrent)
+{
+	TorrentManager manager;
+	ASSERT_TRUE(manager.addTorrent(writeCompleteTorrent().string(), (testDirectory / "downloads").string()));
+	ASSERT_TRUE(waitForSeeding(manager));
+	const auto hash = manager.getTorrentSnapshot().front().hash;
+	std::shared_ptr<const TorrentDetailsSnapshot> snapshot;
+	for (int attempt = 0; attempt < 300 && !snapshot; ++attempt)
+	{
+		manager.requestDetailsRefresh(hash, TorrentDetailSection::Overview);
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		snapshot = manager.getDetailsSnapshot(hash, TorrentDetailSection::Overview);
+	}
+	ASSERT_TRUE(snapshot);
+	ASSERT_EQ(snapshot->state, TorrentDetailState::Ready);
+	EXPECT_EQ(snapshot->overview.pieceCount, 3);
+	EXPECT_EQ(snapshot->overview.completedPieces, 3);
+	ASSERT_FALSE(snapshot->overview.pieceMap.empty());
+	EXPECT_TRUE(std::all_of(snapshot->overview.pieceMap.begin(), snapshot->overview.pieceMap.end(),
+		[](std::uint8_t cell) { return cell == 255; }));
+}
+
+TEST_F(TorrentManagerTest, MovesDataWithoutReplacingExistingFiles)
+{
+	TorrentManager manager;
+	ASSERT_TRUE(manager.addTorrent(writeCompleteTorrent().string(), (testDirectory / "downloads").string()));
+	ASSERT_TRUE(waitForSeeding(manager));
+	const auto hash = manager.getTorrentSnapshot().front().hash;
+	const auto waitFor = [&manager](TorrentEventType type) {
+		for (int attempt = 0; attempt < 500; ++attempt)
+		{
+			for (const auto &event : manager.drainEvents())
+				if (event.type == type)
+					return true;
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		}
+		return false;
+	};
+
+	const auto occupied = testDirectory / "occupied";
+	std::filesystem::create_directories(occupied);
+	std::ofstream(occupied / "payload.bin") << "precious";
+	ASSERT_TRUE(manager.moveStorage(hash, occupied.string()));
+	EXPECT_TRUE(waitFor(TorrentEventType::StorageMoveFailed));
+	std::string kept;
+	std::ifstream(occupied / "payload.bin") >> kept;
+	EXPECT_EQ(kept, "precious");
+
+	const auto free = testDirectory / "moved";
+	ASSERT_TRUE(manager.moveStorage(hash, free.string()));
+	EXPECT_TRUE(waitFor(TorrentEventType::StorageMoved));
+	EXPECT_TRUE(std::filesystem::exists(free / "payload.bin"));
+	EXPECT_FALSE(std::filesystem::exists(testDirectory / "downloads" / "payload.bin"));
+}
+
+TEST_F(TorrentManagerTest, SeedRatioLimitStopsATorrentOnlyOnce)
+{
+	PersistedTorrent saved;
+	{
+		TorrentManager manager;
+		ASSERT_TRUE(manager.addTorrent(writeCompleteTorrent().string(), (testDirectory / "downloads").string()));
+		ASSERT_TRUE(waitForSeeding(manager));
+		saved = persist(manager).front();
+	}
+	auto params = lt::read_resume_data(saved.resumeData);
+	params.total_downloaded = 1000;
+	params.total_uploaded = 3000;
+	saved.resumeData = lt::write_resume_data_buf(params);
+
+	TorrentManager manager;
+	EngineLimits limits;
+	limits.seedRatioPercent = 200;
+	manager.configureEngine(limits);
+	manager.addTorrentsFromConfig({toConfig(saved)});
+	const auto torrent = manager.getTorrentSnapshot().front();
+	const auto isPaused = [&torrent] {
+		return (torrent.handle.flags() & lt::torrent_flags::paused) != lt::torrent_flags_t{};
+	};
+	bool stopped = false;
+	for (int attempt = 0; attempt < 500 && !stopped; ++attempt)
+	{
+		manager.refreshStatusCache();
+		stopped = torrent.handle.status().is_finished && isPaused();
+		if (!stopped)
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	ASSERT_TRUE(stopped);
+	const auto events = manager.drainEvents();
+	EXPECT_TRUE(std::any_of(events.begin(), events.end(), [](const TorrentEvent &event) {
+		return event.type == TorrentEventType::RatioReached;
+	}));
+
+	// Resuming it is a decision to go on seeding.
+	ASSERT_TRUE(manager.executeCommand(torrent.hash, TorrentCommand::Resume));
+	for (int attempt = 0; attempt < 10; ++attempt)
+	{
+		manager.refreshStatusCache();
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	EXPECT_FALSE(isPaused());
+}
+
 TEST_F(TorrentManagerTest, DeferredNetworkOpensNoSocketUntilStarted)
 {
 	TorrentManager manager(TorrentManager::NetworkStart::Deferred);

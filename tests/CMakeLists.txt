@@ -20,6 +20,8 @@ add_executable(unit_tests
     test_preferences_controller.cpp
     test_logger.cpp
     test_app_shutdown.cpp
+    test_bandwidth_controller.cpp
+    test_watched_folder_service.cpp
 )
 
 target_include_directories(unit_tests PRIVATE

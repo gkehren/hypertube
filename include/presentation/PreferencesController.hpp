@@ -23,6 +23,11 @@ class PreferencesController
 {
 public:
 	using ThemeCallback = std::function<void(int)>;
+	// Applies the settings owned by other services, the speed limits included.
+	// A failure rolls the whole save back. Without it, the controller applies the
+	// speed limits itself.
+	using AutomationCallback = std::function<Result(const PreferencesSettings &)>;
+	void setAutomationCallback(AutomationCallback callback) { automationCallback_ = std::move(callback); }
 	struct CredentialStoreOps
 	{
 		std::function<Result(const std::string &, const std::string &)> store;
@@ -71,6 +76,7 @@ private:
 	ConfigManager &configManager;
 	ThemeCallback themeCallback;
 	CredentialStoreOps credentialStore;
+	AutomationCallback automationCallback_;
 	std::string settingsPath_;
 	std::optional<SaveHandle> pendingSave_;
 	struct ConnectionTestState

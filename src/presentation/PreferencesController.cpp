@@ -474,8 +474,18 @@ Result PreferencesController::applyRuntime(const PreferencesSettings &settings)
 {
 	if (themeCallback)
 		themeCallback(settings.theme);
-	torrentManager.setDownloadSpeedLimit(settings.downloadSpeedLimit);
-	torrentManager.setUploadSpeedLimit(settings.uploadSpeedLimit);
+	torrentManager.configureEngine(settings.engine);
+	if (automationCallback_)
+	{
+		const Result automation = automationCallback_(settings);
+		if (!automation)
+			return automation;
+	}
+	else
+	{
+		torrentManager.setDownloadSpeedLimit(settings.downloadSpeedLimit);
+		torrentManager.setUploadSpeedLimit(settings.uploadSpeedLimit);
+	}
 
 	const std::string &proxyPassword = runtimeProxyCredential_;
 	torrentManager.setProxyConfig(settings.proxyHost, settings.proxyPort, settings.proxyUsername, proxyPassword,

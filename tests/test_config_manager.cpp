@@ -49,7 +49,7 @@ TEST_F(ConfigManagerTest, CreateDefaultConfig)
 	manager.load(configPath);
 
 	// Check version
-	EXPECT_EQ(manager.getConfigVersion(), 2);
+	EXPECT_EQ(manager.getConfigVersion(), 3);
 
 	// Check default values
 	EXPECT_EQ(manager.getDownloadSpeedLimit(), 0);
@@ -124,7 +124,7 @@ TEST_F(ConfigManagerTest, PersistsUiLayoutAndMigratesMissingDefaults)
 
 	ConfigManager manager;
 	ASSERT_TRUE(manager.load(configPath));
-	EXPECT_EQ(manager.getConfigVersion(), 2);
+	EXPECT_EQ(manager.getConfigVersion(), 3);
 	const PreferencesSettings defaults = manager.getPreferencesSettings();
 	EXPECT_EQ(defaults.ui.sidebarWidth, 240);
 	EXPECT_EQ(defaults.ui.bottomPanelHeight, 300);
@@ -284,7 +284,7 @@ TEST_F(ConfigManagerTest, MigrateFromLegacyConfig)
 	manager.load(configPath);
 
 	// Should be migrated to version 1
-	EXPECT_EQ(manager.getConfigVersion(), 2);
+	EXPECT_EQ(manager.getConfigVersion(), 3);
 
 	// Old values should be preserved
 	EXPECT_EQ(manager.getDownloadSpeedLimit(), 2048000);
@@ -314,7 +314,80 @@ TEST_F(ConfigManagerTest, ConfigVersionPersists)
 	file.close();
 
 	EXPECT_TRUE(savedConfig.contains("version"));
-	EXPECT_EQ(savedConfig["version"], 2);
+	EXPECT_EQ(savedConfig["version"], 3);
+}
+
+TEST_F(ConfigManagerTest, Version2KeepsUserValuesAndGainsTheNewDefaults)
+{
+	const std::string path = (testDir / "v2.json").string();
+	std::ofstream(path) << R"({"version":2,"theme":2,"custom":1,"settings":{"download_path":"/data","proxy":{"enabled":true,"host":"10.0.0.1","port":9050}},"ui":{"sidebar_width":300,"custom_ui":7}})";
+
+	ConfigManager manager;
+	ASSERT_TRUE(manager.load(path));
+	EXPECT_EQ(manager.getConfigVersion(), 3);
+	const PreferencesSettings settings = manager.getPreferencesSettings();
+	EXPECT_EQ(settings.downloadPath, "/data");
+	EXPECT_TRUE(settings.proxyEnabled);
+	EXPECT_EQ(settings.proxyPort, 9050);
+	EXPECT_EQ(settings.ui.sidebarWidth, 300);
+	EXPECT_EQ(settings.engine, EngineLimits{});
+	EXPECT_EQ(settings.bandwidth, BandwidthPlan{});
+	EXPECT_TRUE(settings.watchedFolders.empty());
+
+	// Saving preferences keeps the keys this version does not know.
+	ASSERT_TRUE(manager.commitPreferences(settings));
+	EXPECT_EQ(manager.getConfig()["custom"], 1);
+	EXPECT_EQ(manager.getConfig()["ui"]["custom_ui"], 7);
+}
+
+TEST_F(ConfigManagerTest, AutomationSettingsSurviveARestart)
+{
+	const std::string path = (testDir / "automation.json").string();
+	ConfigManager manager;
+	manager.load(path);
+	PreferencesSettings settings = manager.getPreferencesSettings();
+	settings.engine = {51413, 500, 8, 12, 150};
+	settings.bandwidth.scheduleEnabled = true;
+	settings.bandwidth.profiles = {{"night", "Night", 0, 1048576}};
+	settings.bandwidth.rules = {{0x1f, 23 * 60, 7 * 60, "night", false}};
+	settings.watchedFolders = {{"/watch", "/downloads", WatchedFolderAction::Archive, "/archive", false, true, true}};
+	settings.ui.sortField = 3;
+	settings.ui.sortAscending = false;
+	settings.ui.detailsCollapsed = true;
+	ASSERT_TRUE(manager.savePreferencesCandidate(path, settings).get());
+
+	ConfigManager restored;
+	ASSERT_TRUE(restored.load(path));
+	const PreferencesSettings saved = restored.getPreferencesSettings();
+	EXPECT_EQ(saved.engine, settings.engine);
+	EXPECT_EQ(saved.bandwidth, settings.bandwidth);
+	EXPECT_EQ(saved.watchedFolders, settings.watchedFolders);
+	EXPECT_EQ(saved.ui.sortField, 3);
+	EXPECT_FALSE(saved.ui.sortAscending);
+	EXPECT_TRUE(saved.ui.detailsCollapsed);
+}
+
+TEST_F(ConfigManagerTest, UnusableAutomationEntriesAreLeftOut)
+{
+	const std::string path = (testDir / "damaged-automation.json").string();
+	std::ofstream(path) << R"({"version":3,"settings":{
+		"connection":{"listen_port":99999,"max_connections":"many"},
+		"bandwidth":{"schedule_enabled":true,
+			"profiles":[{"id":"a","name":"A","download":-5},{"id":"a","name":"Twin"},{"name":"No id"},"text"],
+			"rules":[{"days":127,"start":5000,"end":60,"profile":"a"},{"days":1,"profile":"missing"},{"days":0,"profile":"a"},3]},
+		"watched_folders":[{"path":"/keep","action":"explode"},{"path":""},null]}})";
+
+	ConfigManager manager;
+	ASSERT_TRUE(manager.load(path));
+	const PreferencesSettings settings = manager.getPreferencesSettings();
+	EXPECT_EQ(settings.engine.listenPort, 65535);
+	EXPECT_EQ(settings.engine.maxConnections, EngineLimits{}.maxConnections);
+	ASSERT_EQ(settings.bandwidth.profiles.size(), 1U);
+	EXPECT_EQ(settings.bandwidth.profiles.front().downloadLimit, 0);
+	ASSERT_EQ(settings.bandwidth.rules.size(), 1U);
+	EXPECT_LT(settings.bandwidth.rules.front().startMinute, BandwidthRule::minutesPerDay);
+	ASSERT_EQ(settings.watchedFolders.size(), 1U);
+	EXPECT_EQ(settings.watchedFolders.front().action, WatchedFolderAction::Keep);
 }
 
 TEST_F(ConfigManagerTest, LoadInvalidJson)
@@ -334,7 +407,7 @@ TEST_F(ConfigManagerTest, LoadInvalidJson)
     EXPECT_FALSE(res.success);
 
     // Check if it fell back to defaults
-    EXPECT_EQ(manager.getConfigVersion(), 2);
+    EXPECT_EQ(manager.getConfigVersion(), 3);
     EXPECT_EQ(manager.getDownloadSpeedLimit(), 0);
 }
 
@@ -414,7 +487,7 @@ TEST_F(ConfigManagerTest, LoadEmptyFile)
     EXPECT_FALSE(res.success);
 
     // Check if it fell back to defaults
-    EXPECT_EQ(manager.getConfigVersion(), 2);
+    EXPECT_EQ(manager.getConfigVersion(), 3);
 }
 
 TEST_F(ConfigManagerTest, LoadTorrentsInvalidJson)
@@ -680,7 +753,7 @@ TEST_F(ConfigManagerTest, WronglyTypedSettingsFallBackWithoutLosingValidOnes)
 
 	ConfigManager manager;
 	ASSERT_TRUE(manager.load(path.string()));
-	EXPECT_EQ(manager.getConfigVersion(), 2);
+	EXPECT_EQ(manager.getConfigVersion(), 3);
 	EXPECT_EQ(manager.getDownloadPath(), "~/Downloads");
 	EXPECT_TRUE(manager.getEnableDHT());
 	EXPECT_FALSE(manager.getTorznabEnabled());

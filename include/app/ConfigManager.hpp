@@ -11,6 +11,7 @@
 #include <atomic>
 #include <future>
 #include <optional>
+#include "AutomationSettings.hpp"
 #include "PersistedTorrent.hpp"
 #include "Result.hpp"
 
@@ -43,6 +44,9 @@ struct PreferencesSettings
 	std::string proxyHost;
 	int proxyPort = 1080;
 	std::string proxyUsername;
+	EngineLimits engine;
+	BandwidthPlan bandwidth;
+	std::vector<WatchedFolder> watchedFolders;
 	struct UiLayout
 	{
 		int sidebarWidth = 240;
@@ -50,6 +54,9 @@ struct PreferencesSettings
 		bool sidebarCollapsed = false;
 		int selectedMainTab = 0;
 		int selectedDetailsTab = 0;
+		bool detailsCollapsed = false;
+		int sortField = 0;
+		bool sortAscending = true;
 	} ui;
 };
 
@@ -58,7 +65,7 @@ using SaveHandle = std::shared_future<Result>;
 class ConfigManager
 {
 public:
-	static constexpr int CURRENT_CONFIG_VERSION = 2;
+	static constexpr int CURRENT_CONFIG_VERSION = 3;
 
 	ConfigManager();
 	~ConfigManager();

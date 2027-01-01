@@ -5,7 +5,30 @@
 #include <iostream>
 #include <cstdlib>
 
-App::App() = default;
+App::App()
+	: bandwidth_([this](int downloadLimit, int uploadLimit) {
+		torrentManager_.setDownloadSpeedLimit(downloadLimit);
+		torrentManager_.setUploadSpeedLimit(uploadLimit);
+	}),
+	watchedFolders_([this](const std::string &torrentPath, const std::string &downloadPath, bool startPaused) {
+		TorrentAddOptions options;
+		options.startPaused = startPaused;
+		return torrentManager_.addTorrent(torrentPath,
+			downloadPath.empty() ? settingsConfigManager_.getDownloadPath() : downloadPath, options);
+	})
+{
+}
+
+Result App::applyAutomation(const PreferencesSettings &settings)
+{
+	if (const Result plan = BandwidthController::validate(settings.bandwidth); !plan)
+		return plan;
+	if (const Result folders = WatchedFolderService::validate(settings.watchedFolders); !folders)
+		return folders;
+	bandwidth_.configure(settings.downloadSpeedLimit, settings.uploadSpeedLimit, settings.bandwidth);
+	watchedFolders_.configure(settings.watchedFolders);
+	return Result::Success();
+}
 
 Result App::initialize()
 {
@@ -29,8 +52,9 @@ Result App::initialize()
 	Result settingsLoadResult = settingsConfigManager_.load(settingsConfigPath.string());
 	if (!settingsLoadResult)
 		std::cerr << "Warning: " << settingsLoadResult.message << std::endl;
-	torrentManager_.setDownloadSpeedLimit(settingsConfigManager_.getDownloadSpeedLimit());
-	torrentManager_.setUploadSpeedLimit(settingsConfigManager_.getUploadSpeedLimit());
+	const PreferencesSettings settings = settingsConfigManager_.getPreferencesSettings();
+	torrentManager_.configureEngine(settings.engine);
+	bandwidth_.configure(settings.downloadSpeedLimit, settings.uploadSpeedLimit, settings.bandwidth);
 	const auto proxyCred = Utils::CredentialStore::load("proxy_password");
 	const bool proxyEnabled = settingsConfigManager_.getProxyEnabled();
 	const std::string proxyType = settingsConfigManager_.getProxyType();
@@ -107,6 +131,11 @@ Result App::initialize()
 
 	// Load favorites and search history
 	searchEngine_.loadFavoritesAndHistory(settingsConfigManager_);
+
+	// Last: the saved torrents must be known to recognize the duplicates.
+	if (const Result automation = applyAutomation(settings); !automation)
+		Utils::Logger::error("config", "Watched folders and the bandwidth schedule are off until they are fixed in Preferences: "
+			+ automation.message);
 	return Result::Success();
 }
 
@@ -118,6 +147,8 @@ App::~App()
 void App::shutdown()
 {
 	Utils::CredentialStore::shutdown();
+	// No torrent may be added after the list has been saved.
+	watchedFolders_.stop();
 	if (!initialized_)
 		return;
 	initialized_ = false;
