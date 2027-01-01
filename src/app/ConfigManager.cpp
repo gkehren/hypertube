@@ -180,13 +180,23 @@ void ConfigManager::workerLoop()
 
 		// Perform I/O outside the queue lock. A temporary file and backup keep
 		// the last valid configuration usable after an interruption or crash.
-		std::string errorMessage;
 		Result result = Result::Success();
-		if (!writeJsonAtomically(req.path, req.data, errorMessage))
+		try
 		{
-			std::cerr << "Failed to save configuration '" << req.path << "': " << errorMessage << std::endl;
-			Utils::Logger::error("config", "Failed to save '" + req.path + "': " + errorMessage);
-			result = Result::Failure(errorMessage, ResultCode::Storage, true);
+			std::string errorMessage;
+			if (req.torrents)
+				result = writeTorrentList(req.path, *req.torrents);
+			else if (!writeJsonAtomically(req.path, req.data, errorMessage))
+				result = Result::Failure(errorMessage, ResultCode::Storage, true);
+		}
+		catch (const std::exception &e)
+		{
+			result = Result::Failure(e.what(), ResultCode::Storage);
+		}
+		if (!result)
+		{
+			std::cerr << "Failed to save configuration '" << req.path << "': " << result.message << std::endl;
+			Utils::Logger::error("config", "Failed to save '" + req.path + "': " + result.message);
 		}
 		if (req.completion)
 			req.completion->set_value(result);
@@ -202,12 +212,18 @@ void ConfigManager::workerLoop()
 
 SaveHandle ConfigManager::enqueueSave(const std::string& path, json data)
 {
+	return enqueue({path, std::move(data), nullptr, std::nullopt});
+}
+
+SaveHandle ConfigManager::enqueue(SaveRequest request)
+{
 	auto completion = std::make_shared<std::promise<Result>>();
 	SaveHandle handle = completion->get_future().share();
 	{
 		std::lock_guard<std::mutex> lock(queueMutex);
 		activeJobs++;
-		saveQueue.push({path, std::move(data), completion});
+		request.completion = completion;
+		saveQueue.push(std::move(request));
 	}
 	queueCv.notify_one();
 	return handle;
@@ -425,10 +441,32 @@ Result ConfigManager::commitPreferences(const PreferencesSettings &settings)
 	return Result::Success();
 }
 
-void ConfigManager::saveTorrents(const std::vector<PersistedTorrent> &torrents)
+void ConfigManager::saveTorrents(std::vector<PersistedTorrent> torrents)
 {
+	// Resume data embeds the torrent metadata and can be large: the save worker
+	// encodes it, so that the calling UI thread never waits.
+	enqueue({Utils::AppPaths::torrentsConfigPath().string(), {}, nullptr, std::move(torrents)});
+}
+
+Result ConfigManager::writeTorrentList(const std::string &path, const std::vector<PersistedTorrent> &torrents)
+{
+	std::string unreadableList;
+	{
+		std::lock_guard<std::mutex> lock(configMutex);
+		unreadableList = pendingQuarantine;
+	}
+	if (!unreadableList.empty())
+	{
+		// Writing now would destroy the only copy of the previous list.
+		const Result quarantine = quarantineTorrents(unreadableList);
+		if (!quarantine)
+			return Result::Failure("The torrent list is not saved, to preserve the previous one. " + quarantine.message,
+				ResultCode::Storage, true);
+	}
+
 	json torrentsJson = json::array();
 	std::unordered_map<std::string, std::string> previousResumeData;
+	if (std::any_of(torrents.begin(), torrents.end(), [](const auto &torrent) { return torrent.resumeData.empty(); }))
 	{
 		std::lock_guard<std::mutex> lock(configMutex);
 		if (config.contains("torrents") && config["torrents"].is_array())
@@ -453,15 +491,25 @@ void ConfigManager::saveTorrents(const std::vector<PersistedTorrent> &torrents)
 		else if (auto previous = previousResumeData.find(torrent.magnetUri); previous != previousResumeData.end())
 			torrentEntry["resume_data"] = previous->second;
 
-		torrentsJson.push_back(torrentEntry);
+		torrentsJson.push_back(std::move(torrentEntry));
 	}
 	json torrentsFile;
 	{
 		std::lock_guard<std::mutex> lock(configMutex);
+		std::error_code error;
+		if (path == lastWrittenTorrentsPath && config.contains("torrents") && config["torrents"] == torrentsJson
+			&& std::filesystem::exists(path, error))
+			return Result::Success();
 		config["torrents"] = torrentsJson;
-		torrentsFile = {{"version", 2}, {"torrents", config["torrents"]}};
 	}
-	enqueueSave(Utils::AppPaths::torrentsConfigPath().string(), std::move(torrentsFile));
+	torrentsFile = {{"version", 2}};
+	torrentsFile["torrents"] = std::move(torrentsJson);
+	lastWrittenTorrentsPath.clear();
+	std::string errorMessage;
+	if (!writeJsonAtomically(path, torrentsFile, errorMessage))
+		return Result::Failure(errorMessage, ResultCode::Storage, true);
+	lastWrittenTorrentsPath = path;
+	return Result::Success();
 }
 
 Result ConfigManager::loadTorrents(const std::string &path, std::vector<TorrentConfigData> &outTorrents)
@@ -591,6 +639,11 @@ Result ConfigManager::quarantineTorrents(const std::string &path)
 			failures += (failures.empty() ? "" : "; ") + candidate + ": " + error.message();
 		else
 			Utils::Logger::warning("config", "Unreadable torrent list kept as: " + candidate + suffix);
+	}
+	{
+		// Until this succeeds, torrent saves retry it instead of writing.
+		std::lock_guard<std::mutex> lock(configMutex);
+		pendingQuarantine = failures.empty() ? std::string() : path;
 	}
 	if (!failures.empty())
 		return Result::Failure("Unable to set aside the unreadable torrent list: " + failures, ResultCode::Storage);
@@ -862,6 +915,24 @@ void ConfigManager::ensureDefaultConfigUnlocked()
 	if (!config.contains("settings") || !config["settings"].is_object())
 	{
 		config["settings"] = json::object();
+	}
+
+	// The generic repair below would silently disable a proxy whose state cannot
+	// be read, and expose direct connections. Keep it enabled instead: with no
+	// usable host, the application then stays offline.
+	if (config["settings"].contains("proxy"))
+	{
+		auto &proxy = config["settings"]["proxy"];
+		if (!proxy.is_object())
+		{
+			Utils::Logger::error("config", "The proxy settings are unreadable; network access stays disabled until they are fixed in Preferences");
+			proxy = {{"enabled", true}, {"host", ""}};
+		}
+		else if (proxy.contains("enabled") && !proxy["enabled"].is_boolean())
+		{
+			Utils::Logger::error("config", "The proxy activation setting is unreadable; the proxy is treated as enabled");
+			proxy["enabled"] = true;
+		}
 	}
 
 	// Fill nested defaults without replacing valid user-owned values or unknown keys.

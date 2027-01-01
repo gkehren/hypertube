@@ -77,7 +77,7 @@ The current settings schema is version 2. Version 1 files are migrated by adding
 
 Torznab API keys and proxy passwords are not stored in this file. Preferences writes them to Windows Credential Manager, macOS Keychain, or Linux Secret Service. Linux needs the `secret-tool` command and an unlocked keyring. `HYPERTUBE_TORZNAB_API_KEY` remains a startup-only fallback when no stored Torznab key exists.
 
-Older unversioned configurations are treated as version 0 and migrated to the current structure. Missing defaults are filled by `ConfigManager`, and a setting with an unusable type is replaced by its default without discarding the others; invalid values do not replace a valid backup candidate with defaults without first attempting recovery.
+Older unversioned configurations are treated as version 0 and migrated to the current structure. Missing defaults are filled by `ConfigManager`, and a setting with an unusable type is replaced by its default without discarding the others. Proxy settings are the exception: if they cannot be read, the proxy stays enabled rather than being silently turned off, and the application stays offline when no usable host remains; invalid values do not replace a valid backup candidate with defaults without first attempting recovery.
 
 ## `torrents.json`
 
@@ -105,7 +105,7 @@ Favorites and search history are persisted through the settings configuration. `
 
 ## Atomic writes and recovery
 
-Configuration saves use a temporary file, flush it, retain the previous valid file as `<path>.bak`, and replace the target. On startup, the primary file is tried first, followed by the backup when the primary is missing, malformed, or fails schema validation. If neither torrent list can be read, both files are renamed with a `.corrupt-<timestamp>` suffix instead of being overwritten.
+Configuration saves use a temporary file, flush it, retain the previous valid file as `<path>.bak`, and replace the target. On startup, the primary file is tried first, followed by the backup when the primary is missing, malformed, or fails schema validation. If neither torrent list can be read, both files are renamed with a `.corrupt-<timestamp>` suffix instead of being overwritten. If they cannot be renamed, the torrent list is not saved until they can.
 
 Recovery behavior:
 

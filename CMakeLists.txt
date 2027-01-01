@@ -402,6 +402,10 @@ add_executable(hypertube
 
     if(WIN32)
         target_link_libraries(hypertube PRIVATE ole32)
+        if(MSVC)
+            # Makes arguments and narrow paths UTF-8, like the rest of the code.
+            target_sources(hypertube PRIVATE src/hypertube.manifest)
+        endif()
     endif()
 
     slint_target_sources(hypertube

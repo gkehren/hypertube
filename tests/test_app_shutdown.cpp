@@ -176,6 +176,25 @@ TEST(AppShutdownTest, InvalidProxyKeepsTheApplicationOfflineUntilFixed)
 	EXPECT_EQ(direct.message.find("proxy is enabled but"), std::string::npos);
 }
 
+TEST(AppShutdownTest, UnreadableProxySettingsNeverConnectDirectly)
+{
+	for (const char *proxy : {R"("http://proxy.test")", R"({"enabled": "true", "host": ""})"})
+	{
+		AppShutdownTestFixture fixture;
+		const auto config = fixture.testDir / "config";
+		std::filesystem::create_directories(config);
+		std::ofstream(config / "settings.json") << R"({"version": 2, "settings": {"proxy": )" << proxy << "}}";
+		App app;
+		ASSERT_TRUE(app.initialize());
+		app.searchEngine().setApiUrl("http://127.0.0.1:1/search");
+		app.searchEngine().setMaxRetries(1);
+		SearchResponse response;
+		const Result blocked = app.searchEngine().searchTorrents(SearchQuery("private"), response);
+		EXPECT_NE(blocked.message.find("proxy is enabled but"), std::string::npos) << proxy << blocked.message;
+		EXPECT_FALSE(app.torrentManager().isNetworkActive()) << proxy;
+	}
+}
+
 TEST(AppShutdownTest, InvalidTorznabUrlNeverFallsBackToAnotherService)
 {
 	AppShutdownTestFixture fixture;

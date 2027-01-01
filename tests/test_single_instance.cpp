@@ -73,8 +73,8 @@ TEST_F(SingleInstanceTest, NeverSharesTheDirectoryWithABusyInstance)
 	SingleInstance first(directory);
 	ASSERT_EQ(first.acquire({}, 0ms), Status::Primary);
 	EXPECT_EQ(SingleInstance(directory).acquire({"late"}, 120ms), Status::Unresponsive);
-	// The request is kept until the running instance answers again.
-	EXPECT_EQ(first.takeRequests(), std::vector<std::string>{"late"});
+	// The launch was reported as failed, so its items must not open later.
+	EXPECT_FALSE(first.takeRequests());
 }
 
 TEST(OpenArgumentsTest, KeepsMagnetsAndMakesPathsAbsolute)

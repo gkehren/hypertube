@@ -333,6 +333,7 @@ void TorrentManager::addTorrentsFromConfig(const std::vector<TorrentConfigData> 
 						torrentFilePaths.emplace(hash, data.torrentFilePath);
 					if (inserted)
 						++torrentCollectionRevision;
+					forgetUnrestoredTorrentLocked(hash);
 				}
 				Utils::Logger::info("torrent", "Restored torrent from fast-resume data");
 				continue;
@@ -463,14 +464,27 @@ Result TorrentManager::executeCommand(const lt::info_hash_t &hash, TorrentComman
 			break;
 		case TorrentCommand::Resume:
 			handle.set_flags(lt::torrent_flags::auto_managed);
-			handle.unset_flags(lt::torrent_flags::paused);
+			handle.unset_flags(lt::torrent_flags::paused | lt::torrent_flags::stop_when_ready);
 			break;
 		case TorrentCommand::ForceStart:
-			handle.unset_flags(lt::torrent_flags::auto_managed | lt::torrent_flags::paused);
+			handle.unset_flags(lt::torrent_flags::auto_managed | lt::torrent_flags::paused
+				| lt::torrent_flags::stop_when_ready);
 			break;
 		case TorrentCommand::ForceRecheck:
+		{
+			const auto status = handle.status();
 			handle.force_recheck();
+			// libtorrent does not check a paused torrent, and only restarts the
+			// auto-managed ones. Run this one until its check ends; it then
+			// pauses again before connecting to any peer.
+			if (status.has_metadata && (status.flags & lt::torrent_flags::paused)
+				&& !(status.flags & lt::torrent_flags::auto_managed))
+			{
+				handle.set_flags(lt::torrent_flags::stop_when_ready);
+				handle.unset_flags(lt::torrent_flags::paused);
+			}
 			break;
+		}
 		case TorrentCommand::MoveQueueUp:
 			handle.queue_position_up();
 			break;
@@ -516,7 +530,8 @@ std::vector<ManagedTorrent> TorrentManager::getTorrentSnapshot() const
 	return snapshot;
 }
 
-Result TorrentManager::getPersistenceSnapshot(std::vector<ManagedTorrent> &snapshot, std::chrono::milliseconds timeout)
+Result TorrentManager::getPersistenceSnapshot(std::vector<ManagedTorrent> &snapshot,
+	std::chrono::milliseconds timeout, bool reuseUnchanged)
 {
 	if (shuttingDown_.load())
 		return Result::Failure("Torrent manager is shutting down", ResultCode::Unavailable);
@@ -526,7 +541,10 @@ Result TorrentManager::getPersistenceSnapshot(std::vector<ManagedTorrent> &snaps
 
 	{
 		std::lock_guard<std::mutex> lock(alertMutex_);
-		resumeDataStore_.clear();
+		std::unordered_set<lt::info_hash_t> active;
+		for (const auto &torrent : snapshot)
+			active.insert(torrent.hash);
+		std::erase_if(resumeDataStore_, [&active](const auto &entry) { return !active.contains(entry.first); });
 		pendingResumeHashes_.clear();
 		for (const auto &torrent : snapshot)
 		{
@@ -534,7 +552,15 @@ Result TorrentManager::getPersistenceSnapshot(std::vector<ManagedTorrent> &snaps
 				continue;
 			try
 			{
-				torrent.handle.save_resume_data(lt::torrent_handle::save_info_dict);
+				// Generating and encoding the metadata of every torrent is
+				// expensive, so a periodic save only asks for what changed.
+				auto flags = lt::torrent_handle::save_info_dict;
+				const auto previous = resumeDataStore_.find(torrent.hash);
+				if (reuseUnchanged && previous != resumeDataStore_.end() && previous->second.handle == torrent.handle)
+					flags |= lt::torrent_handle::only_if_modified;
+				else if (previous != resumeDataStore_.end())
+					resumeDataStore_.erase(previous);
+				torrent.handle.save_resume_data(flags);
 				pendingResumeHashes_.insert(torrent.hash);
 			}
 			catch (const std::exception &e)
@@ -555,7 +581,7 @@ Result TorrentManager::getPersistenceSnapshot(std::vector<ManagedTorrent> &snaps
 		auto found = resumeDataStore_.find(torrent.hash);
 		if (found != resumeDataStore_.end())
 		{
-			torrent.resumeData = found->second;
+			torrent.resumeData = found->second.data;
 		}
 	}
 
@@ -609,7 +635,7 @@ Result TorrentManager::requestPersistenceSnapshot()
 	asyncPersistencePending_ = true;
 	asyncPersistenceFuture_ = std::async(std::launch::async, [this]() {
 		std::vector<ManagedTorrent> snapshot;
-		Result res = getPersistenceSnapshot(snapshot);
+		Result res = getPersistenceSnapshot(snapshot, std::chrono::seconds(5), true);
 		PersistenceSnapshotResult result;
 		result.success = static_cast<bool>(res);
 		if (result.success)
@@ -680,7 +706,7 @@ void TorrentManager::alertWorkerLoop()
 			if (auto *saved = lt::alert_cast<lt::save_resume_data_alert>(alert))
 			{
 				const lt::info_hash_t hash = managedHash(saved->handle);
-				resumeDataStore_[hash] = lt::write_resume_data_buf(saved->params);
+				resumeDataStore_[hash] = {saved->handle, lt::write_resume_data_buf(saved->params)};
 				pendingResumeHashes_.erase(hash);
 				alertCv_.notify_all();
 			}
@@ -689,6 +715,9 @@ void TorrentManager::alertWorkerLoop()
 				const lt::info_hash_t hash = managedHash(failed->handle);
 				pendingResumeHashes_.erase(hash);
 				alertCv_.notify_all();
+				// Nothing changed since the last save: the stored data is current.
+				if (failed->error == lt::errors::resume_data_not_modified)
+					continue;
 				Utils::Logger::warning("torrent", "Unable to save fast-resume data: " + failed->error.message());
 			}
 

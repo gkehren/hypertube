@@ -306,11 +306,11 @@ void SlintAppController::refresh()
 			? "Preferences saved" : saveResult->message));
 	}
 
-	if (const auto snapshotRes = app.torrentManager().pollPersistenceSnapshot())
+	if (auto snapshotRes = app.torrentManager().pollPersistenceSnapshot())
 	{
 		if (snapshotRes->success)
 		{
-			app.torrentsConfigManager().saveTorrents(snapshotRes->torrents);
+			app.torrentsConfigManager().saveTorrents(std::move(snapshotRes->torrents));
 		}
 		else
 		{

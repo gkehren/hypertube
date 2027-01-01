@@ -159,7 +159,10 @@ public:
 	Result executeCommand(const lt::info_hash_t &hash, TorrentCommand command);
 	std::vector<ManagedTorrent> getTorrentSnapshot() const;
 	std::uint64_t getTorrentCollectionRevision() const { return torrentCollectionRevision.load(); }
-	Result getPersistenceSnapshot(std::vector<ManagedTorrent> &snapshot, std::chrono::milliseconds timeout = std::chrono::seconds(5));
+	// With reuseUnchanged, torrents that did not change since the last snapshot
+	// keep the resume data collected then.
+	Result getPersistenceSnapshot(std::vector<ManagedTorrent> &snapshot,
+		std::chrono::milliseconds timeout = std::chrono::seconds(5), bool reuseUnchanged = false);
 	PersistedTorrent toPersistedTorrent(const ManagedTorrent &torrent) const;
 	// Also includes saved torrents that could not be restored in this session.
 	std::vector<PersistedTorrent> toPersistedTorrents(const std::vector<ManagedTorrent> &torrents) const;
@@ -227,7 +230,14 @@ private:
 	std::condition_variable alertCv_;
 	std::atomic<bool> stopAlertWorker_{false};
 	std::deque<TorrentEvent> eventsQueue_;
-	std::unordered_map<lt::info_hash_t, std::vector<char>> resumeDataStore_;
+	// Latest resume data of each torrent. The handle tells a torrent that was
+	// removed and added again from the one the data belongs to.
+	struct StoredResumeData
+	{
+		lt::torrent_handle handle;
+		std::vector<char> data;
+	};
+	std::unordered_map<lt::info_hash_t, StoredResumeData> resumeDataStore_;
 	std::unordered_set<lt::info_hash_t> pendingResumeHashes_;
 	std::thread alertWorker_;
 	void alertWorkerLoop();

@@ -10,6 +10,7 @@
 #include <queue>
 #include <atomic>
 #include <future>
+#include <optional>
 #include "PersistedTorrent.hpp"
 #include "Result.hpp"
 
@@ -68,10 +69,12 @@ public:
 	Result commitPreferences(const PreferencesSettings &settings);
 	PreferencesSettings getPreferencesSettings() const;
 
-	void saveTorrents(const std::vector<PersistedTorrent> &torrents);
+	// Encoded and written by the save worker, and skipped when nothing changed.
+	void saveTorrents(std::vector<PersistedTorrent> torrents);
 	Result loadTorrents(const std::string &path, std::vector<TorrentConfigData> &outTorrents);
 	// Move an unreadable torrent list and its backup aside so that the next
-	// save cannot overwrite them.
+	// save cannot overwrite them. After a failure, torrent saves retry this
+	// first and write nothing until it succeeds.
 	Result quarantineTorrents(const std::string &path);
 
 	// Favorites and search history
@@ -129,6 +132,8 @@ private:
 		std::string path;
 		json data;
 		std::shared_ptr<std::promise<Result>> completion;
+		// Set instead of data for a torrent list.
+		std::optional<std::vector<PersistedTorrent>> torrents;
 	};
 
 	std::thread saveThread;
@@ -140,6 +145,10 @@ private:
 
 	void workerLoop();
 	SaveHandle enqueueSave(const std::string& path, json data);
+	SaveHandle enqueue(SaveRequest request);
+	Result writeTorrentList(const std::string &path, const std::vector<PersistedTorrent> &torrents);
+	std::string pendingQuarantine; // Protected by configMutex.
+	std::string lastWrittenTorrentsPath; // Used by the save worker only.
 
 	json createDefaultConfig() const;
 	void ensureSettingsStructure();

@@ -216,6 +216,10 @@ SingleInstance::Status SingleInstance::acquire(const std::vector<std::string> &i
 		}
 		std::this_thread::sleep_for(std::chrono::milliseconds(50));
 	}
+	// The caller reports a failure: the items must not open later on their own.
+	std::error_code error;
+	if (request && !std::filesystem::remove(*request, error) && !error)
+		return Status::Forwarded; // Taken at the last moment.
 	return Status::Unresponsive;
 }
 

@@ -471,3 +471,85 @@ TEST_F(TorrentManagerTest, ReportsAddedTorrentEvent)
 	}
 	EXPECT_TRUE(found);
 }
+
+TEST_F(TorrentManagerTest, RecheckOfAPausedTorrentCompletesAndStaysPaused)
+{
+	TorrentManager manager;
+	ASSERT_TRUE(manager.addTorrent(writeCompleteTorrent().string(), (testDirectory / "downloads").string()));
+	ASSERT_TRUE(waitForSeeding(manager));
+	const auto torrent = manager.getTorrentSnapshot().front();
+	ASSERT_TRUE(manager.executeCommand(torrent.hash, TorrentCommand::Pause));
+	// Damage the payload, so that only a real check can notice it.
+	std::ofstream(testDirectory / "downloads" / "payload.bin", std::ios::binary) << std::string(100, 'y');
+	ASSERT_TRUE(manager.executeCommand(torrent.hash, TorrentCommand::ForceRecheck));
+
+	lt::torrent_status status;
+	for (int attempt = 0; attempt < 500; ++attempt)
+	{
+		status = torrent.handle.status();
+		if (status.state == lt::torrent_status::downloading && (status.flags & lt::torrent_flags::paused))
+			break;
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	EXPECT_EQ(status.state, lt::torrent_status::downloading);
+	EXPECT_LT(status.progress, 1.0f);
+	EXPECT_TRUE(status.flags & lt::torrent_flags::paused);
+	EXPECT_FALSE(status.flags & lt::torrent_flags::auto_managed);
+
+	// Resuming during a check must not pause the torrent when it ends.
+	ASSERT_TRUE(manager.executeCommand(torrent.hash, TorrentCommand::ForceRecheck));
+	ASSERT_TRUE(manager.executeCommand(torrent.hash, TorrentCommand::Resume));
+	for (int attempt = 0; attempt < 500 && torrent.handle.status().state != lt::torrent_status::downloading; ++attempt)
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	std::this_thread::sleep_for(std::chrono::milliseconds(200));
+	EXPECT_FALSE(torrent.handle.flags() & (lt::torrent_flags::paused | lt::torrent_flags::stop_when_ready));
+}
+
+TEST_F(TorrentManagerTest, RestoredDuplicateReplacesTheEntryThatFailed)
+{
+	PersistedTorrent persisted;
+	{
+		TorrentManager manager;
+		ASSERT_TRUE(manager.addTorrent(writeTorrentFile().string(), (testDirectory / "downloads").string()));
+		persisted = persist(manager).front();
+	}
+	const auto blocker = testDirectory / "missing-drive";
+	std::ofstream(blocker) << "x";
+	const TorrentConfigData unavailable{persisted.magnetUri, (blocker / "downloads").string(), "", {}};
+
+	TorrentManager manager;
+	manager.addTorrentsFromConfig({unavailable, toConfig(persisted)});
+	ASSERT_EQ(manager.getTorrentSnapshot().size(), 1u);
+	EXPECT_EQ(persist(manager).size(), 1u);
+	ASSERT_TRUE(manager.removeTorrent(manager.getTorrentSnapshot().front().hash, TorrentRemovalMode::KeepAllFiles));
+	EXPECT_TRUE(persist(manager).empty());
+}
+
+TEST_F(TorrentManagerTest, PeriodicSnapshotsKeepUnchangedDataAndPickUpChanges)
+{
+	TorrentManager manager;
+	const auto source = writeTorrentFile().string();
+	const auto downloads = (testDirectory / "downloads").string();
+	ASSERT_TRUE(manager.addTorrent(source, downloads));
+	const auto hash = manager.getTorrentSnapshot().front().hash;
+	ASSERT_TRUE(manager.executeCommand(hash, TorrentCommand::Pause));
+	const auto snapshot = [&manager] {
+		std::vector<ManagedTorrent> torrents;
+		EXPECT_TRUE(manager.getPersistenceSnapshot(torrents, std::chrono::seconds(5), true));
+		EXPECT_EQ(torrents.size(), 1u);
+		return torrents.front().resumeData;
+	};
+	ASSERT_FALSE(snapshot().empty());
+	const auto settled = snapshot();
+	EXPECT_EQ(snapshot(), settled);
+	EXPECT_TRUE(lt::read_resume_data(settled).flags & lt::torrent_flags::paused);
+
+	ASSERT_TRUE(manager.executeCommand(hash, TorrentCommand::Resume));
+	EXPECT_FALSE(lt::read_resume_data(snapshot()).flags & lt::torrent_flags::paused);
+
+	// The same torrent added again must not inherit the previous data.
+	ASSERT_TRUE(manager.removeTorrent(hash, TorrentRemovalMode::KeepAllFiles));
+	const auto elsewhere = (testDirectory / "elsewhere").string();
+	ASSERT_TRUE(manager.addTorrent(source, elsewhere));
+	EXPECT_EQ(lt::read_resume_data(snapshot()).save_path, elsewhere);
+}
