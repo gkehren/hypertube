@@ -44,7 +44,9 @@ if(WIN32)
         target_sources(hypertube PRIVATE ${CMAKE_SOURCE_DIR}/src/hypertube.manifest)
     endif()
 endif()
-hypertube_apply_release_options(hypertube)
+foreach(target hypertube_slint_models hypertube_slint_controller hypertube)
+    hypertube_apply_release_options(${target})
+endforeach()
 
 if(WIN32 AND TARGET slint_cpp-shared)
     add_custom_command(TARGET hypertube POST_BUILD

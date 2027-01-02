@@ -72,6 +72,10 @@ protected:
 				answer = importResult;
 			}
 			return answer ? answer(path) : Result::Success();
+		}, [this]
+		{
+			++saves;
+			return canSave ? Result::Success() : Result::Failure("the disk is full");
 		}, options);
 	}
 
@@ -159,6 +163,8 @@ protected:
 	std::function<Result(const std::string &)> importResult;
 	// Used by importers, which can outlive the body of a test.
 	std::string importedContent;
+	std::atomic<int> saves = 0;
+	std::atomic<bool> canSave = true;
 	std::atomic<int> attempts = 0;
 	std::atomic<bool> started = false;
 	std::atomic<bool> finished = false;
@@ -167,6 +173,47 @@ protected:
 	// Last, so that the worker stops before the members it uses are destroyed.
 	std::unique_ptr<WatchedFolderService> service;
 };
+
+TEST_F(WatchedFolderServiceTest, FileIsNotDeletedUntilTheTorrentIsSaved)
+{
+	canSave = false;
+	write(watched / "only-copy.torrent");
+	start();
+	service->configure({folder(WatchedFolderAction::Delete)});
+	ASSERT_TRUE(waitFor([&] { return eventCount(Kind::Failed) == 1; }));
+	EXPECT_TRUE(fs::exists(watched / "only-copy.torrent"));
+
+	// At the next start the torrent is a duplicate, and the file can go.
+	canSave = true;
+	setImportResult([](const std::string &) { return Result::Failure("known", ResultCode::Duplicate); });
+	start();
+	service->configure({folder(WatchedFolderAction::Delete)});
+	EXPECT_TRUE(waitFor([&] { return !fs::exists(watched / "only-copy.torrent"); }));
+}
+
+TEST_F(WatchedFolderServiceTest, FileLeftInPlaceIsNotAddedAgainAfterARestart)
+{
+	auto options = fastOptions();
+	options.historyFile = testDir / "history.txt";
+	const fs::path added = watched / fs::path(u8"déjà vu.torrent");
+	write(added);
+	start(options);
+	service->configure({folder()});
+	ASSERT_TRUE(waitFor([&] { return fs::exists(options.historyFile); }));
+	EXPECT_EQ(callCount(added), 1U);
+
+	start(options);
+	service->configure({folder()});
+	waitForMoreScans();
+	EXPECT_EQ(callCount(added), 1U);
+
+	// A new version of the file is a new request.
+	service->stop();
+	write(added, torrentContent + "e");
+	start(options);
+	service->configure({folder()});
+	EXPECT_TRUE(waitFor([&] { return callCount(added) == 2; }));
+}
 
 TEST_F(WatchedFolderServiceTest, ImportsExistingFilesWithTheFolderSettings)
 {
@@ -189,7 +236,8 @@ TEST_F(WatchedFolderServiceTest, ImportsExistingFilesWithTheFolderSettings)
 	EXPECT_EQ(callCount(), 4u);
 	EXPECT_EQ(importCalls().front().downloadPath, "somewhere");
 	EXPECT_TRUE(importCalls().front().startPaused);
-	EXPECT_EQ(eventCount(Kind::Imported), 4u);
+	// The event of the last file follows its import.
+	EXPECT_TRUE(waitFor([&] { return eventCount(Kind::Imported) == 4; }));
 	EXPECT_EQ(eventCount(Kind::Failed), 0u);
 }
 

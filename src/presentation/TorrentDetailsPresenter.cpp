@@ -331,7 +331,11 @@ Result TorrentDetailsPresenter::previewLargestMediaFile()
 		return Result::Failure("No torrent is selected", ResultCode::NotFound);
 	const auto snapshot = torrentManager.getDetailsSnapshot(*selectedTorrent_, TorrentDetailSection::Files);
 	if (!snapshot || snapshot->state != TorrentDetailState::Ready)
-		return Result::Failure("File details are not available", ResultCode::Unavailable, true);
+	{
+		// The Files tab may never have been opened. The caller tries again.
+		torrentManager.requestDetailsRefresh(*selectedTorrent_, TorrentDetailSection::Files);
+		return Result::Failure("The list of files is not available yet", ResultCode::Unavailable, true);
+	}
 	const TorrentFileSnapshot *largest = nullptr;
 	for (const auto &file : snapshot->files)
 	{

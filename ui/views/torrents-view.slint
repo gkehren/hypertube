@@ -23,7 +23,16 @@ export component TorrentsView inherits VerticalLayout {
         table.focus-rows();
     }
 
-    init => { table.focus-rows(); }
+    property <bool> starting: true;
+    // Not in `init`: see DialogFrame.
+    Timer {
+        interval: 1ms;
+        running: root.starting;
+        triggered => {
+            root.starting = false;
+            table.focus-rows();
+        }
+    }
 
     ViewHeader {
         title: "Torrents";

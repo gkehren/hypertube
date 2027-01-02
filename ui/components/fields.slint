@@ -126,15 +126,17 @@ export component TextField inherits Rectangle {
     }
 }
 
+// The switch, the check box and the list below never change their own value:
+// that would break the binding of the caller, and the control would stop
+// following its data. They ask for a value, and the caller stores it.
 export component ToggleSwitch inherits Rectangle {
     in property <string> label;
     in property <bool> enabled: true;
-    in-out property <bool> checked;
+    in property <bool> checked;
     callback toggled(bool);
 
     function flip() {
-        root.checked = !root.checked;
-        root.toggled(root.checked);
+        root.toggled(!root.checked);
     }
 
     width: 36px;
@@ -188,12 +190,11 @@ export component ToggleSwitch inherits Rectangle {
 export component CheckField inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
-    in-out property <bool> checked;
+    in property <bool> checked;
     callback toggled(bool);
 
     function flip() {
-        root.checked = !root.checked;
-        root.toggled(root.checked);
+        root.toggled(!root.checked);
     }
 
     height: 24px;
@@ -263,14 +264,13 @@ export component SelectField inherits Rectangle {
     in property <[string]> options;
     in property <bool> enabled: true;
     in property <bool> invalid: false;
-    in-out property <int> current: 0;
+    in property <int> current: 0;
     callback selected(int);
 
     property <length> option-height: 30px;
 
     function choose(index: int) {
         if (index >= 0 && index < root.options.length && index != root.current) {
-            root.current = index;
             root.selected(index);
         }
     }

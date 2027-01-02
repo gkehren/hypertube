@@ -61,7 +61,9 @@ export component MainWindow inherits Window {
             MenuSeparator { }
             MenuItem { title: "Resume"; enabled: TorrentStore.selected-count > 0; activated => { TorrentStore.run(UiTorrentCommand.resume); } }
             MenuItem { title: "Pause"; enabled: TorrentStore.selected-count > 0; activated => { TorrentStore.run(UiTorrentCommand.pause); } }
+            MenuItem { title: "Start now, ahead of the queue"; enabled: TorrentStore.selected-count > 0; activated => { TorrentStore.run(UiTorrentCommand.force-start); } }
             MenuItem { title: "Open folder"; enabled: TorrentStore.selected-count > 0; activated => { TorrentStore.open-folder(); } }
+            MenuItem { title: "Play largest video"; enabled: TorrentStore.selected-count > 0; activated => { TorrentStore.preview(); } }
             MenuItem { title: "Copy magnet link"; enabled: TorrentStore.selected-count > 0; activated => { TorrentStore.copy-magnet(); } }
             MenuItem { title: "Remove…"; enabled: TorrentStore.selected-count > 0; activated => { TorrentStore.remove(); } }
         }
@@ -80,6 +82,10 @@ export component MainWindow inherits Window {
                 MenuItem { title: "Status"; checkable: true; checked: TorrentStore.sort == TorrentSort.status; activated => { TorrentStore.sort-by(TorrentSort.status); } }
                 MenuItem { title: "Size"; checkable: true; checked: TorrentStore.sort == TorrentSort.size; activated => { TorrentStore.sort-by(TorrentSort.size); } }
                 MenuItem { title: "Progress"; checkable: true; checked: TorrentStore.sort == TorrentSort.progress; activated => { TorrentStore.sort-by(TorrentSort.progress); } }
+                MenuItem { title: "Download speed"; checkable: true; checked: TorrentStore.sort == TorrentSort.download-rate; activated => { TorrentStore.sort-by(TorrentSort.download-rate); } }
+                MenuItem { title: "Upload speed"; checkable: true; checked: TorrentStore.sort == TorrentSort.upload-rate; activated => { TorrentStore.sort-by(TorrentSort.upload-rate); } }
+                MenuItem { title: "Time left"; checkable: true; checked: TorrentStore.sort == TorrentSort.eta; activated => { TorrentStore.sort-by(TorrentSort.eta); } }
+                MenuItem { title: "Ratio"; checkable: true; checked: TorrentStore.sort == TorrentSort.ratio; activated => { TorrentStore.sort-by(TorrentSort.ratio); } }
                 MenuItem { title: "Seeds"; checkable: true; checked: TorrentStore.sort == TorrentSort.seeds; activated => { TorrentStore.sort-by(TorrentSort.seeds); } }
                 MenuItem { title: "Peers"; checkable: true; checked: TorrentStore.sort == TorrentSort.peers; activated => { TorrentStore.sort-by(TorrentSort.peers); } }
             }

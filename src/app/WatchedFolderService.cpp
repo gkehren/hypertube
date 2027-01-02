@@ -191,8 +191,8 @@ std::error_code moveToDirectory(const fs::path &source, const fs::path &director
 }
 } // namespace
 
-WatchedFolderService::WatchedFolderService(Importer importer, Options options)
-	: importer_(std::move(importer)), options_(options)
+WatchedFolderService::WatchedFolderService(Importer importer, Saver saver, Options options)
+	: importer_(std::move(importer)), saver_(std::move(saver)), options_(std::move(options))
 {
 }
 
@@ -365,6 +365,8 @@ void WatchedFolderService::run()
 
 void WatchedFolderService::applyFolders(const std::vector<WatchedFolder> &folders)
 {
+	if (!historyLoaded_)
+		loadHistory();
 	std::vector<FolderState> next;
 	for (const auto &settings : folders)
 	{
@@ -384,6 +386,57 @@ void WatchedFolderService::applyFolders(const std::vector<WatchedFolder> &folder
 		next.push_back(std::move(state));
 	}
 	states_ = std::move(next);
+	// A folder that is added again later starts afresh.
+	std::erase_if(history_, [this](const auto &item)
+	{
+		return std::none_of(states_.begin(), states_.end(),
+			[&item](const FolderState &state) { return isInside(item.first, state.root); });
+	});
+}
+
+void WatchedFolderService::loadHistory()
+{
+	historyLoaded_ = true;
+	if (options_.historyFile.empty())
+		return;
+	// One file per line: size, modification time, path. A damaged line only
+	// means that its file is added again, and recognized as a duplicate.
+	std::ifstream input(options_.historyFile, std::ios::binary);
+	std::uintmax_t size = 0;
+	std::int64_t modified = 0;
+	std::string path;
+	while (input >> size >> modified && input.get() == ' ' && std::getline(input, path))
+	{
+		FileVersion version;
+		version.size = size;
+		version.modified = fs::file_time_type(fs::file_time_type::duration(modified));
+		history_.emplace(fs::path(std::u8string(path.begin(), path.end())), version);
+	}
+}
+
+void WatchedFolderService::saveHistory()
+{
+	if (options_.historyFile.empty())
+		return;
+	std::string content;
+	const auto append = [&content](const fs::path &path, const FileVersion &version)
+	{
+		const std::u8string name = path.u8string();
+		const std::string text(name.begin(), name.end());
+		if (text.find('\n') != std::string::npos)
+			return;
+		content += std::to_string(version.size) + ' '
+			+ std::to_string(static_cast<std::int64_t>(version.modified.time_since_epoch().count())) + ' ' + text + '\n';
+	};
+	for (const auto &[path, version] : history_)
+		append(path, version);
+	for (const auto &folder : states_)
+		for (const auto &[path, file] : folder.files)
+			if (file.remembered)
+				append(path, file.version);
+	std::string error;
+	if (!Utils::FileUtils::durableWriteFile(options_.historyFile, content, error))
+		Utils::Logger::warning(logCategory, "The list of added files could not be saved: " + error);
 }
 
 void WatchedFolderService::reportUnavailable(FolderState &folder, const std::string &reason)
@@ -473,6 +526,11 @@ bool WatchedFolderService::collectFiles(FolderState &folder)
 				file = {};
 				file.version = version;
 				file.stableSince = std::chrono::steady_clock::now();
+				if (const auto known = history_.find(path); known != history_.end())
+				{
+					file.handled = file.remembered = known->second == version;
+					history_.erase(known);
+				}
 			}
 			file.lastScan = scanNumber_;
 		}
@@ -508,15 +566,17 @@ void WatchedFolderService::scan(FolderState &folder)
 	}
 
 	const auto now = std::chrono::steady_clock::now();
+	std::vector<AcceptedFile> accepted;
 	for (auto &[path, file] : folder.files)
 	{
 		if (file.handled || file.lastScan != scanNumber_ || now - file.stableSince < options_.stableFor)
 			continue;
 		if (interrupted())
-			return;
+			break;
 		try
 		{
-			importFile(folder, path, file);
+			if (auto added = importFile(folder, path, file))
+				accepted.push_back(std::move(*added));
 		}
 		catch (const std::exception &error)
 		{
@@ -524,14 +584,52 @@ void WatchedFolderService::scan(FolderState &folder)
 			Utils::Logger::error(logCategory, "Unable to process a watched file: " + std::string(error.what()));
 		}
 	}
+	// Also after an interruption: these torrents are in the client.
+	if (!accepted.empty())
+		finishFiles(folder, accepted);
 }
 
-void WatchedFolderService::importFile(const FolderState &folder, const fs::path &path, FileState &file)
+void WatchedFolderService::finishFiles(FolderState &folder, const std::vector<AcceptedFile> &accepted)
+{
+	Result saved = Result::Success();
+	try
+	{
+		if (saver_)
+			saved = saver_();
+	}
+	catch (const std::exception &error)
+	{
+		saved = Result::Failure(error.what());
+	}
+	const bool keep = folder.settings.action == WatchedFolderAction::Keep;
+	if (!saved)
+	{
+		const std::string message = "The list of torrents could not be saved, so the files added from "
+			+ quoted(folder.root) + " stay there: " + saved.message;
+		Utils::Logger::warning(logCategory, message);
+		if (!keep)
+			addEvent(WatchedFolderEvent::Kind::Failed, folder.root, message);
+		return;
+	}
+	for (const auto &item : accepted)
+	{
+		auto &file = folder.files.at(item.path);
+		if (keep)
+			file.remembered = true;
+		else
+			finishFile(folder, item.path, file, item.duplicate);
+	}
+	if (keep)
+		saveHistory();
+}
+
+std::optional<WatchedFolderService::AcceptedFile> WatchedFolderService::importFile(const FolderState &folder,
+	const fs::path &path, FileState &file)
 {
 	// Earlier imports of the same scan may have taken a while.
 	FileVersion current;
 	if (!readVersion(path, current) || current != file.version)
-		return;
+		return std::nullopt;
 
 	const std::string name = quoted(path.filename());
 	const auto fail = [&](const std::string &reason)
@@ -544,7 +642,7 @@ void WatchedFolderService::importFile(const FolderState &folder, const fs::path 
 	{
 		file.handled = true;
 		fail("the file is too large to be a torrent file.");
-		return;
+		return std::nullopt;
 	}
 
 	std::ifstream input(path, std::ios::binary);
@@ -558,7 +656,7 @@ void WatchedFolderService::importFile(const FolderState &folder, const fs::path 
 			file.unreadableReported = true;
 			fail("the file cannot be read.");
 		}
-		return;
+		return std::nullopt;
 	}
 	// An open file cannot be moved on Windows.
 	input.close();
@@ -567,7 +665,7 @@ void WatchedFolderService::importFile(const FolderState &folder, const fs::path 
 	if (firstByte != 'd')
 	{
 		fail("it is not a valid torrent file.");
-		return;
+		return std::nullopt;
 	}
 
 	Result result = Result::Failure("an unexpected error occurred.");
@@ -587,20 +685,17 @@ void WatchedFolderService::importFile(const FolderState &folder, const fs::path 
 	if (!result && !duplicate)
 	{
 		fail(result.message.empty() ? "an unexpected error occurred." : result.message);
-		return;
+		return std::nullopt;
 	}
 
 	Utils::Logger::info(logCategory, (duplicate ? "Already added: " : "Added ") + quoted(path));
 	addEvent(duplicate ? WatchedFolderEvent::Kind::Duplicate : WatchedFolderEvent::Kind::Imported, path,
 		duplicate ? name + " is already in your torrents." : "Added " + name + ".");
-	finishFile(folder, path, file, duplicate);
+	return AcceptedFile{path, duplicate};
 }
 
 void WatchedFolderService::finishFile(const FolderState &folder, const fs::path &path, const FileState &file, bool duplicate)
 {
-	if (folder.settings.action == WatchedFolderAction::Keep)
-		return;
-
 	// A newer version written during the import has not been added yet.
 	FileVersion current;
 	if (!readVersion(path, current) || current != file.version)

@@ -135,6 +135,9 @@ export component LogsView inherits VerticalLayout {
                 copy := TouchArea {
                     x: parent.width - 46px;
                     width: 46px;
+                    accessible-role: button;
+                    accessible-label: "Copy this entry";
+                    accessible-action-default => { self.clicked(); }
                     clicked => { LogStore.copy(entry.timestamp + " [" + entry.level + "] [" + entry.category + "] " + entry.message); }
                 }
             }
@@ -153,8 +156,8 @@ export component LogsView inherits VerticalLayout {
         alignment: start;
         CheckField {
             text: "Keep the last entry in view";
-            checked <=> LogStore.follow;
-            toggled => { root.follow-end(); }
+            checked: LogStore.follow;
+            toggled(on) => { LogStore.follow = on; root.follow-end(); }
         }
     }
 }

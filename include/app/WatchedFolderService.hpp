@@ -12,6 +12,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -42,6 +43,9 @@ struct WatchedFolderOptions
 	std::size_t maxFileSize = 32 * 1024 * 1024;
 	// Levels of subdirectories visited by a recursive folder.
 	std::size_t maxDepth = 8;
+	// Remembers the files that were added and left in place, so that a torrent
+	// removed by the user does not come back at the next start. Empty disables it.
+	std::filesystem::path historyFile;
 };
 
 // Adds the .torrent files that appear in the configured folders.
@@ -55,12 +59,15 @@ public:
 	// Called on the worker thread. A failure with ResultCode::Duplicate means the
 	// torrent is already in the client.
 	using Importer = std::function<Result(const std::string &torrentPath, const std::string &downloadPath, bool startPaused)>;
+	// Called on the worker thread after some imports. Until it succeeds, the files
+	// are neither moved, deleted, nor remembered: they may be the only copy.
+	using Saver = std::function<Result()>;
 	using Options = WatchedFolderOptions;
 
 	static constexpr std::size_t maxFolders = 32;
 	static constexpr std::size_t maxPendingEvents = 200;
 
-	explicit WatchedFolderService(Importer importer, Options options = {});
+	explicit WatchedFolderService(Importer importer, Saver saver = {}, Options options = {});
 	~WatchedFolderService();
 
 	WatchedFolderService(const WatchedFolderService &) = delete;
@@ -94,7 +101,15 @@ private:
 		std::chrono::steady_clock::time_point stableSince;
 		std::uint64_t lastScan = 0;
 		bool handled = false;
+		// Added, left in place, and written to the history.
+		bool remembered = false;
 		bool unreadableReported = false;
+	};
+
+	struct AcceptedFile
+	{
+		std::filesystem::path path;
+		bool duplicate = false;
 	};
 
 	struct FolderState
@@ -113,7 +128,11 @@ private:
 	void scan(FolderState &folder);
 	// Returns false when the scan was interrupted or the folder is unavailable.
 	bool collectFiles(FolderState &folder);
-	void importFile(const FolderState &folder, const std::filesystem::path &path, FileState &file);
+	// Returns the file when the client has the torrent.
+	std::optional<AcceptedFile> importFile(const FolderState &folder, const std::filesystem::path &path, FileState &file);
+	void finishFiles(FolderState &folder, const std::vector<AcceptedFile> &accepted);
+	void loadHistory();
+	void saveHistory();
 	void finishFile(const FolderState &folder, const std::filesystem::path &path, const FileState &file, bool duplicate);
 	void reportUnavailable(FolderState &folder, const std::string &reason);
 	bool isArchive(const FolderState &folder, const std::filesystem::path &directory) const;
@@ -121,6 +140,7 @@ private:
 	void addEvent(WatchedFolderEvent::Kind kind, const std::filesystem::path &path, const std::string &message);
 
 	const Importer importer_;
+	const Saver saver_;
 	const Options options_;
 
 	std::mutex mutex_;
@@ -138,6 +158,9 @@ private:
 	// Only used by the worker. Kept here so that it survives a pause during which
 	// every folder is disabled and no thread runs.
 	std::vector<FolderState> states_;
+	// Files of an earlier run that no scan has met yet.
+	std::map<std::filesystem::path, FileVersion> history_;
+	bool historyLoaded_ = false;
 	std::uint64_t appliedGeneration_ = 0;
 	std::uint64_t scanNumber_ = 0;
 };

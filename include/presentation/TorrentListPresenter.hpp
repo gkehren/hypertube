@@ -34,6 +34,8 @@ struct TorrentBatchFailure
 {
 	std::string id;
 	std::string message;
+	// Kept here because a removed torrent can no longer be looked up. May be empty.
+	std::string name;
 };
 
 struct TorrentBatchResult
@@ -121,5 +123,8 @@ private:
 	bool matchesCategory(const TorrentRowDto &row) const;
 	bool matchesTextFilter(const TorrentRowDto &row) const;
 	void choosePrimaryFromSelection(const std::vector<TorrentRowDto> &visibleRows);
+	void deselectHiddenRows();
+	// Names by id, read before a command that may remove the torrents.
+	std::unordered_map<std::string, std::string> namesOf(const std::vector<std::string> &ids);
 };
 } // namespace Presentation

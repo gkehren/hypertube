@@ -388,6 +388,16 @@ TEST_F(ConfigManagerTest, UnusableAutomationEntriesAreLeftOut)
 	EXPECT_LT(settings.bandwidth.rules.front().startMinute, BandwidthRule::minutesPerDay);
 	ASSERT_EQ(settings.watchedFolders.size(), 1U);
 	EXPECT_EQ(settings.watchedFolders.front().action, WatchedFolderAction::Keep);
+
+	// A change elsewhere, such as the width of the sidebar, does not delete them.
+	PreferencesSettings changed = settings;
+	changed.ui.sortField = 2;
+	ASSERT_TRUE(manager.commitPreferences(changed));
+	EXPECT_EQ(manager.getConfig()["settings"]["bandwidth"]["rules"].size(), 4U);
+	EXPECT_EQ(manager.getConfig()["settings"]["watched_folders"].size(), 3U);
+	changed.watchedFolders.clear();
+	ASSERT_TRUE(manager.commitPreferences(changed));
+	EXPECT_TRUE(manager.getConfig()["settings"]["watched_folders"].empty());
 }
 
 TEST_F(ConfigManagerTest, LoadInvalidJson)

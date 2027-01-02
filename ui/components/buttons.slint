@@ -16,6 +16,28 @@ export component FocusRing inherits Rectangle {
     }
 }
 
+// Lets the keyboard reach and press an element that only has a TouchArea.
+export component KeyActivation inherits Rectangle {
+    in property <bool> enabled: true;
+    callback activated();
+
+    scope := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.activated();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    FocusRing { active: scope.has-focus; }
+}
+
 export component ActionButton inherits Rectangle {
     in property <string> text;
     in property <string> glyph;

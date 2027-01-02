@@ -258,8 +258,12 @@ void applyPreferencesToJson(json &config, const PreferencesSettings &settings)
 	target["queue"]["max_active_downloads"] = std::clamp(settings.engine.maxActiveDownloads, 1, 1000);
 	target["queue"]["max_active_seeds"] = std::clamp(settings.engine.maxActiveSeeds, 1, 1000);
 	target["queue"]["seed_ratio_percent"] = std::clamp(settings.engine.seedRatioPercent, 0, 1000000);
-	target["bandwidth"] = automationToJson(settings.bandwidth);
-	target["watched_folders"] = watchedFoldersToJson(settings.watchedFolders);
+	// Left as they are when nothing changed: an entry that cannot be used, such as
+	// a rule edited by hand with a wrong profile, must survive a layout change.
+	if (!target.contains("bandwidth") || bandwidthFromJson(target["bandwidth"]) != settings.bandwidth)
+		target["bandwidth"] = automationToJson(settings.bandwidth);
+	if (!target.contains("watched_folders") || watchedFoldersFromJson(target["watched_folders"]) != settings.watchedFolders)
+		target["watched_folders"] = watchedFoldersToJson(settings.watchedFolders);
 	if (!config.contains("ui") || !config["ui"].is_object())
 		config["ui"] = json::object();
 	auto &ui = config["ui"];
@@ -628,11 +632,11 @@ Result ConfigManager::commitPreferences(const PreferencesSettings &settings)
 	return Result::Success();
 }
 
-void ConfigManager::saveTorrents(std::vector<PersistedTorrent> torrents)
+SaveHandle ConfigManager::saveTorrents(std::vector<PersistedTorrent> torrents)
 {
 	// Resume data embeds the torrent metadata and can be large: the save worker
 	// encodes it, so that the calling UI thread never waits.
-	enqueue({Utils::AppPaths::torrentsConfigPath().string(), {}, nullptr, std::move(torrents)});
+	return enqueue({Utils::AppPaths::torrentsConfigPath().string(), {}, nullptr, std::move(torrents)});
 }
 
 Result ConfigManager::writeTorrentList(const std::string &path, const std::vector<PersistedTorrent> &torrents)

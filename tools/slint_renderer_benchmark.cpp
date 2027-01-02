@@ -80,6 +80,9 @@ int main(int argc, char **argv)
 	unsigned requestedCycle = 0;
 	redrawTimer.start(slint::TimerMode::Repeated, std::chrono::milliseconds(16), [&]
 	{
+		// The timer may fire once more before the event loop stops.
+		if (completedCycles >= warmupCycles + measuredCycles)
+			return;
 		const auto now = std::chrono::steady_clock::now();
 		if (completedCycles >= warmupCycles)
 			cycleTimes.push_back(std::chrono::duration<double, std::milli>(now - previousCycle).count());

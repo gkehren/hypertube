@@ -5,7 +5,7 @@ import { Tokens } from "../theme.slint";
 import { TorrentStore } from "../state/torrents.slint";
 import { DialogStore } from "../state/dialogs.slint";
 import { Icon, Icons } from "icon.slint";
-import { IconButton } from "buttons.slint";
+import { KeyActivation } from "buttons.slint";
 import { EmptyState, ProgressBar } from "common.slint";
 
 // The icon and the color of a state always come together.
@@ -74,6 +74,7 @@ component HeaderCell inherits Rectangle {
     }
 
     touch := TouchArea { clicked => { TorrentStore.sort-by(root.field); } }
+    KeyActivation { activated => { TorrentStore.sort-by(root.field); } }
 }
 
 component Cell inherits Text {
@@ -87,6 +88,8 @@ component Cell inherits Text {
 component RowView inherits Rectangle {
     in property <TorrentRow> torrent;
     callback context(length, length);
+    // The area of the row keeps the press, so the list has to take the focus itself.
+    callback pressed();
 
     height: Tokens.row-height;
     background: root.torrent.selected ? Tokens.colors.selection
@@ -102,6 +105,7 @@ component RowView inherits Rectangle {
         double-clicked => { TorrentStore.open-folder(); }
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down) {
+                root.pressed();
                 if (event.button == PointerEventButton.left) {
                     TorrentStore.select(root.torrent.id, event.modifiers.control || event.modifiers.meta, event.modifiers.shift);
                 } else if (event.button == PointerEventButton.right) {
@@ -120,6 +124,9 @@ component RowView inherits Rectangle {
             width: Columns.state;
             quick := TouchArea {
                 // A direct way to pause or resume without the menu.
+                accessible-role: button;
+                accessible-label: (root.torrent.paused ? "Resume " : "Pause ") + root.torrent.name;
+                accessible-action-default => { self.clicked(); }
                 clicked => { TorrentStore.toggle-paused(root.torrent.id); }
             }
             Icon {
@@ -192,6 +199,9 @@ component RowView inherits Rectangle {
                 ink: more.has-hover ? Tokens.colors.foreground : Tokens.colors.muted;
             }
             more := TouchArea {
+                accessible-role: button;
+                accessible-label: "Actions for " + root.torrent.name;
+                accessible-action-default => { self.clicked(); }
                 clicked => {
                     if (!root.torrent.selected) {
                         TorrentStore.select(root.torrent.id, false, false);
@@ -206,6 +216,9 @@ component RowView inherits Rectangle {
 export component TorrentTable inherits Rectangle {
     property <bool> filtered: TorrentStore.filter != "" || TorrentStore.category != TorrentCategory.all;
 
+    // The outline of the list only helps someone who uses the keyboard.
+    property <bool> keyboard-used: false;
+
     public function focus-rows() {
         scope.focus();
     }
@@ -217,7 +230,9 @@ export component TorrentTable inherits Rectangle {
     init => { Columns.table-width = root.width; }
 
     scope := FocusScope {
+        focus-gained(reason) => { root.keyboard-used = reason == FocusReason.tab-navigation; }
         key-pressed(event) => {
+            root.keyboard-used = true;
             if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
                 TorrentStore.move-selection(event.text == Key.UpArrow ? -1 : 1, event.modifiers.shift);
                 return accept;
@@ -242,6 +257,15 @@ export component TorrentTable inherits Rectangle {
                 return accept;
             }
             if (TorrentStore.selected-count > 0) {
+                if (event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift)) {
+                    // Under the row reached with the keyboard, when it is in view.
+                    menu.show({
+                        x: Columns.state,
+                        y: list.absolute-position.y - menu.absolute-position.y
+                            + clamp((max(0, TorrentStore.reveal-row) + 1) * Tokens.row-height + list.viewport-y, 0px, list.visible-height),
+                    });
+                    return accept;
+                }
                 if (event.modifiers.control && event.text == "c") {
                     TorrentStore.copy-magnet();
                     return accept;
@@ -292,10 +316,18 @@ export component TorrentTable inherits Rectangle {
                     accessible-label: "Torrents";
                     for row in TorrentStore.rows: RowView {
                         torrent: row;
+                        pressed => {
+                            scope.focus();
+                            root.keyboard-used = false;
+                        }
                         context(x, y) => {
                             menu.show({ x: x - menu.absolute-position.x, y: y - menu.absolute-position.y });
                         }
                     }
+                }
+                if (scope.has-focus && root.keyboard-used): Rectangle {
+                    border-width: 2px;
+                    border-color: Tokens.colors.accent;
                 }
                 if (TorrentStore.rows.length == 0 && TorrentStore.loading): EmptyState {
                     glyph: Icons.clock;

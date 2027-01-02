@@ -4,7 +4,7 @@ import { SearchResultRow } from "../types.slint";
 import { Tokens } from "../theme.slint";
 import { SearchStore } from "../state/search.slint";
 import { Icon, Icons } from "icon.slint";
-import { ActionButton, IconButton } from "buttons.slint";
+import { ActionButton, IconButton, KeyActivation } from "buttons.slint";
 import { Divider } from "common.slint";
 
 component Cell inherits Text {
@@ -50,6 +50,10 @@ component HeaderCell inherits Rectangle {
         enabled: root.sortable;
         clicked => { SearchStore.sort-by(root.field); }
     }
+    KeyActivation {
+        enabled: root.sortable;
+        activated => { SearchStore.sort-by(root.field); }
+    }
 }
 
 component ResultView inherits Rectangle {
@@ -61,7 +65,9 @@ component ResultView inherits Rectangle {
     height: Tokens.row-height;
     background: touch.has-hover ? Tokens.colors.hover : transparent;
     accessible-role: list-item;
-    accessible-label: root.result.name + ", " + root.result.size-label + ", " + root.result.seeders-label + " seeders";
+    accessible-label: root.result.name + ", " + root.result.size-label + ", " + root.result.seeders-label + " seeders"
+        + (root.result.added ? ", added" : "");
+    accessible-action-default => { if (root.result.magnet-available && !root.result.added) { SearchStore.add(root.result.id); } }
 
     touch := TouchArea {
         double-clicked => { if (root.result.magnet-available) { SearchStore.add(root.result.id); } }

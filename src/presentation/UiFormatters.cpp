@@ -4,6 +4,7 @@
 #include "SystemUtils.hpp"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
@@ -90,42 +91,26 @@ std::string formatSpeedLimit(std::int64_t bytesPerSecond)
 	if (value == 0)
 		return "0";
 
-	double amount = static_cast<double>(value);
-	const char *unit = "B/s";
-	std::int64_t unitMultiplier = 1;
-	if (value >= 1024LL * 1024LL * 1024LL)
+	// The text fills a field that is read back on save, so it must give the same
+	// number: the largest unit that needs at most two decimals, or plain bytes.
+	constexpr std::array<std::pair<std::int64_t, const char *>, 3> units{{
+		{1024LL * 1024LL * 1024LL, " GB/s"}, {1024LL * 1024LL, " MB/s"}, {1024LL, " KB/s"}}};
+	for (const auto &[multiplier, name] : units)
 	{
-		amount /= 1024.0 * 1024.0 * 1024.0;
-		unit = "GB/s";
-		unitMultiplier = 1024LL * 1024LL * 1024LL;
+		if (value < multiplier)
+			continue;
+		for (int precision = 0; precision <= 2; ++precision)
+		{
+			const double scale = std::pow(10.0, precision);
+			const double shown = static_cast<double>(std::llround(static_cast<double>(value) / static_cast<double>(multiplier) * scale)) / scale;
+			if (std::llround(shown * static_cast<double>(multiplier)) != value)
+				continue;
+			std::ostringstream output;
+			output << std::fixed << std::setprecision(precision) << shown;
+			return output.str() + name;
+		}
 	}
-	else if (value >= 1024LL * 1024LL)
-	{
-		amount /= 1024.0 * 1024.0;
-		unit = "MB/s";
-		unitMultiplier = 1024LL * 1024LL;
-	}
-	else if (value >= 1024)
-	{
-		amount /= 1024.0;
-		unit = "KB/s";
-		unitMultiplier = 1024;
-	}
-
-	const int precision = amount >= 10.0 ? 0 : 1;
-	const auto displayedAmount = std::llround(amount * std::pow(10.0, precision))
-		/ std::pow(10.0, precision);
-	if (unitMultiplier > 1 && std::llround(displayedAmount * static_cast<double>(unitMultiplier)) > std::numeric_limits<int>::max())
-		return std::to_string(value) + " B/s";
-
-	std::ostringstream output;
-	output << std::fixed << std::setprecision(precision) << amount;
-	std::string formatted = output.str();
-	while (formatted.size() > 1 && formatted.ends_with('0') && formatted.find('.') != std::string::npos)
-		formatted.pop_back();
-	if (!formatted.empty() && formatted.back() == '.')
-		formatted.pop_back();
-	return formatted + " " + unit;
+	return std::to_string(value) + " B/s";
 }
 
 std::string formatProgress(float progress)

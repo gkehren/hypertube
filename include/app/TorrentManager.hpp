@@ -329,6 +329,8 @@ private:
 	// Requires alertMutex_.
 	void pushEventLocked(TorrentEvent event);
 	void refreshDetailsNow(const lt::info_hash_t &hash, TorrentDetailSection section);
+	// Shows a requested priority before the worker reads it back.
+	void showFilePriority(const lt::info_hash_t &hash, std::optional<int> fileIndex, int priority);
 
 	// Saved torrents that could not be restored in this session, for example
 	// because their drive is missing. Protected by stateMutex.

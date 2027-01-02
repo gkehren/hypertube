@@ -4,7 +4,7 @@ import { AppState } from "../state/app.slint";
 import { SearchStore } from "../state/search.slint";
 import { PreferencesStore } from "../state/preferences.slint";
 import { Icons } from "../components/icon.slint";
-import { ActionButton } from "../components/buttons.slint";
+import { ActionButton, KeyActivation } from "../components/buttons.slint";
 import { TextField } from "../components/fields.slint";
 import { Divider, EmptyState, ViewHeader } from "../components/common.slint";
 import { SearchResultList } from "../components/search-result-list.slint";
@@ -13,7 +13,16 @@ export component SearchView inherits VerticalLayout {
     property <int> focus-request: SearchStore.focus-request;
     property <bool> has-results: SearchStore.results.length > 0;
 
-    init => { field.focus(); }
+    property <bool> starting: true;
+    // Not in `init`: see DialogFrame.
+    Timer {
+        interval: 1ms;
+        running: root.starting;
+        triggered => {
+            root.starting = false;
+            field.focus();
+        }
+    }
     changed focus-request => {
         field.focus();
         field.select-all();
@@ -139,6 +148,9 @@ export component SearchView inherits VerticalLayout {
             }
             recent-touch := TouchArea {
                 clicked => { SearchStore.query = query; SearchStore.execute(query); }
+            }
+            KeyActivation {
+                activated => { SearchStore.query = query; SearchStore.execute(query); }
             }
         }
     }

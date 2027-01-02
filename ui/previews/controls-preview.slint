@@ -9,6 +9,7 @@ import { Icons } from "../components/icon.slint";
 export component ControlsPreview inherits Window {
     property <[string]> themes: ["Dark", "Ocean", "Nord", "Dracula", "Cyberpunk", "System", "Light", "High contrast"];
     property <[Theme]> theme-values: [Theme.dark, Theme.ocean, Theme.nord, Theme.dracula, Theme.cyberpunk, Theme.system, Theme.light, Theme.high-contrast];
+    property <int> theme-index: 0;
     property <int> tab: 0;
 
     title: "Hypertube controls";
@@ -25,7 +26,8 @@ export component ControlsPreview inherits Window {
         SelectField {
             label: "Theme";
             options: root.themes;
-            selected(index) => { Tokens.theme = root.theme-values[index]; }
+            current: root.theme-index;
+            selected(index) => { root.theme-index = index; Tokens.theme = root.theme-values[index]; }
         }
         HorizontalLayout {
             spacing: 8px;

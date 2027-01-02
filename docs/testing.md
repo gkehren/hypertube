@@ -108,13 +108,13 @@ test should display its measured latency.
 
 ## Accessibility smoke matrix
 
-Run the following on each desktop target with the platform screen reader or
-accessibility inspector enabled:
+Run the following on each desktop target with its screen reader (Narrator on
+Windows, VoiceOver on macOS, Orca on Linux) or accessibility inspector enabled:
 
 | Surface | Expected behavior |
 | --- | --- |
-| Sidebar, categories, menu, and dialogs | Controls expose names and roles; Tab and Shift+Tab reach every action; Escape closes an open dialog. |
-| Torrent table and search results | Lists expose item counts and labels; Up/Down changes the primary torrent; Ctrl/Cmd-click toggles, Shift-click ranges, Ctrl/Cmd+A selects visible torrents, Space pauses or resumes the selection, and Enter opens its folder. |
+| Sidebar, categories, menu, and dialogs | Controls expose names and roles; Tab and Shift+Tab reach every action; Escape closes an open dialog. Tab is not held inside a dialog yet. |
+| Torrent table and search results | Lists expose item counts and labels; Up/Down changes the primary torrent; Ctrl/Cmd-click toggles, Shift-click ranges, Ctrl/Cmd+A selects visible torrents, Space pauses or resumes the selection, Enter opens its folder, and Shift+F10 opens its menu. Tab reaches the column headers. |
 | Details tabs and data lists | Tabs expose the selected tab and lists expose item labels; file, peer, and tracker actions remain keyboard reachable. |
 | Resize handles and notifications | Sidebar/details handles expose slider values and bounds; toast notifications are announced politely by screen readers. |
 | Toast overlay | Severity is conveyed by the accessible title/message and visible color; Dismiss and any action button are keyboard reachable. |
@@ -141,8 +141,8 @@ provider isolation, and cache behavior. UI boundary tests cover snapshot consist
 callback lifetime, model revisions, and non-blocking refresh behavior.
 
 Presentation unit tests also cover notification deduplication, bounded
-queueing, expiry, and dismissal. Slint preview validation covers the toast
-overlay through the production shell preview.
+queueing, expiry, and dismissal. The appearance of the toast overlay is checked
+by eye in the output of `slint-visual-snapshots`.
 
 Native file and directory pickers run on a background thread. Their availability and cancellation must
 be smoke-tested on the target desktop environment; automated tests pass a

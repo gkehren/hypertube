@@ -534,7 +534,10 @@ void PreferencesUiController::removeFolder(int index)
 
 void PreferencesUiController::browseFolder(int index, int field)
 {
-	picker_.pickDirectory([this, index, field](const DialogSelection &selection) {
+	picker_.pickDirectory([this, index, field, rows = folders_](const DialogSelection &selection) {
+		// A folder was removed meanwhile, so the index may be the one of another.
+		if (rows != folders_)
+			return;
 		if (selection.status != DialogSelectionStatus::Selected || !selection.path || !contains(*folders_, index))
 		{
 			if (selection.status != DialogSelectionStatus::Cancelled)

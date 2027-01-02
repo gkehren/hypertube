@@ -179,10 +179,20 @@ void TorrentUiController::reportFailures(const std::string &title, const Present
 	if (result.failures.empty())
 		return;
 	const bool partial = result.succeeded > 0;
-	const std::string scope = result.requested > 1
-		? countOf(result.failures.size()) + " out of " + std::to_string(result.requested) + ": " : std::string();
-	notify(partial ? NotificationSeverity::Warning : NotificationSeverity::Error, title,
-		scope + result.failures.front().message);
+	std::string message = result.failures.front().message;
+	if (result.requested > 1)
+	{
+		constexpr std::size_t shownFailures = 3;
+		message = countOf(result.failures.size()) + " out of " + std::to_string(result.requested) + ":";
+		for (std::size_t index = 0; index < result.failures.size() && index < shownFailures; ++index)
+		{
+			const auto &failure = result.failures[index];
+			message += "\n" + (failure.name.empty() ? std::string() : failure.name + ": ") + failure.message;
+		}
+		if (result.failures.size() > shownFailures)
+			message += "\nand " + std::to_string(result.failures.size() - shownFailures) + " more";
+	}
+	notify(partial ? NotificationSeverity::Warning : NotificationSeverity::Error, title, message);
 }
 
 void TorrentUiController::runOn(const std::vector<std::string> &ids, ::TorrentCommand command)

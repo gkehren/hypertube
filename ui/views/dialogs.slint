@@ -51,6 +51,19 @@ component Notice inherits HorizontalLayout {
 component DialogFrame inherits Rectangle {
     in property <string> title;
     callback accepted();
+    // The moment to take the focus. In `init` it would crash with a screen
+    // reader: Slint may create the dialog while it builds the accessibility tree.
+    callback opened();
+
+    property <bool> starting: true;
+    Timer {
+        interval: 1ms;
+        running: root.starting;
+        triggered => {
+            root.starting = false;
+            root.opened();
+        }
+    }
 
     background: Tokens.colors.raised;
     border-radius: 10px;
@@ -93,7 +106,7 @@ component DialogFrame inherits Rectangle {
 component AddDialog inherits DialogFrame {
     title: "Add torrent";
     accepted => { DialogStore.confirm-add(); }
-    init => {
+    opened => {
         source.focus();
         if (DialogStore.paste-on-open) {
             DialogStore.paste-on-open = false;
@@ -157,11 +170,15 @@ component AddDialog inherits DialogFrame {
         alignment: start;
         HorizontalLayout {
             alignment: start;
-            CheckField { text: "Add it paused"; checked <=> DialogStore.start-paused; }
+            CheckField { text: "Add it paused"; checked: DialogStore.start-paused; toggled(on) => { DialogStore.start-paused = on; } }
         }
         HorizontalLayout {
             alignment: start;
-            CheckField { text: "Download in order, to play a video before the end"; checked <=> DialogStore.sequential; }
+            CheckField {
+                text: "Download in order, to play a video before the end";
+                checked: DialogStore.sequential;
+                toggled(on) => { DialogStore.sequential = on; }
+            }
         }
     }
     HorizontalLayout {
@@ -190,7 +207,7 @@ component RemoveDialog inherits DialogFrame {
     title: DialogStore.subject-count > 1 ? "Remove " + DialogStore.subject-count + " torrents?" : "Remove this torrent?";
     // Return never deletes data by surprise.
     accepted => { if (!root.delete-data) { root.confirm(); } }
-    init => { cancel.focus(); }
+    opened => { cancel.focus(); }
 
     DialogText { text: DialogStore.subject; color: Tokens.colors.foreground; }
     VerticalLayout {
@@ -198,11 +215,15 @@ component RemoveDialog inherits DialogFrame {
         alignment: start;
         HorizontalLayout {
             alignment: start;
-            CheckField { text: "Also delete the downloaded data"; checked <=> root.delete-data; }
+            CheckField { text: "Also delete the downloaded data"; checked: root.delete-data; toggled(on) => { root.delete-data = on; } }
         }
         HorizontalLayout {
             alignment: start;
-            CheckField { text: "Also delete the .torrent file it came from"; checked <=> root.delete-source; }
+            CheckField {
+                text: "Also delete the .torrent file it came from";
+                checked: root.delete-source;
+                toggled(on) => { root.delete-source = on; }
+            }
         }
     }
     DialogText {
@@ -226,7 +247,7 @@ component RemoveDialog inherits DialogFrame {
 component MoveDialog inherits DialogFrame {
     title: "Move data";
     accepted => { DialogStore.confirm-move(); }
-    init => { target.focus(); }
+    opened => { target.focus(); }
 
     DialogText { text: "The files of “" + DialogStore.subject + "” move to this folder, and the torrent continues from there."; }
     VerticalLayout {
@@ -255,7 +276,7 @@ component MoveDialog inherits DialogFrame {
 component TrackerDialog inherits DialogFrame {
     title: "Add a tracker";
     accepted => { DialogStore.confirm-tracker(); }
-    init => { url.focus(); }
+    opened => { url.focus(); }
 
     VerticalLayout {
         spacing: 6px;
@@ -303,7 +324,7 @@ component ShortcutsDialog inherits DialogFrame {
     property <string> command: Platform.os == OperatingSystemType.macos ? "⌘" : "Ctrl+";
     title: "Keyboard shortcuts";
     accepted => { DialogStore.close(); }
-    init => { done.focus(); }
+    opened => { done.focus(); }
 
     VerticalLayout {
         Shortcut { keys: root.command + "N"; action: "Add a torrent"; }
@@ -328,7 +349,7 @@ component ShortcutsDialog inherits DialogFrame {
 component AboutDialog inherits DialogFrame {
     title: "Hypertube";
     accepted => { DialogStore.close(); }
-    init => { done.focus(); }
+    opened => { done.focus(); }
 
     DialogText { text: "Version " + AppState.version; color: Tokens.colors.foreground; }
     DialogText { text: "A BitTorrent client built with libtorrent and Slint."; }

@@ -35,7 +35,8 @@ void NotificationQueue::activateNext(std::chrono::steady_clock::time_point now)
 
 void NotificationQueue::enqueue(UiNotification notification)
 {
-	if (notification.message.empty())
+	// A short confirmation, such as "Magnet link copied", is only a title.
+	if (notification.title.empty() && notification.message.empty())
 		return;
 	if (current_ && sameNotification(*current_, notification))
 		return;

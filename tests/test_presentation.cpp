@@ -166,6 +166,20 @@ TEST(UiFormattersTest, AcceptsTheSpeedsShownByTheInterface)
 	EXPECT_EQ(parsed, 500 * 1024);
 }
 
+TEST(UiFormattersTest, SpeedLimitsSurviveBeingShownAndSavedAgain)
+{
+	for (const char *typed : {"12.4 MB/s", "1.25 MB/s", "1000000", "5000", "999.9 KB/s", "1.99 GB/s", "1"})
+	{
+		int value = 0;
+		int again = 0;
+		ASSERT_TRUE(Presentation::UiFormatters::parseSpeedLimit(typed, value)) << typed;
+		const std::string shown = Presentation::UiFormatters::formatSpeedLimit(value);
+		ASSERT_TRUE(Presentation::UiFormatters::parseSpeedLimit(shown, again)) << shown;
+		EXPECT_EQ(again, value) << typed << " is shown as " << shown;
+	}
+	EXPECT_EQ(Presentation::UiFormatters::formatSpeedLimit(13002342), "12.4 MB/s");
+}
+
 TEST(UiFormattersTest, RejectsMalformedAndOverflowingSpeedLimits)
 {
 	int bytesPerSecond = 0;
@@ -207,6 +221,16 @@ TEST(UiNotificationTest, NotificationQueueEnqueuesAndExpires)
 
 	queue.tick(now + std::chrono::milliseconds(100));
 	EXPECT_FALSE(queue.current());
+}
+
+TEST(UiNotificationTest, TitleAloneIsShown)
+{
+	Presentation::NotificationQueue queue(4);
+	queue.enqueue({Presentation::NotificationSeverity::Success, "Magnet link copied"});
+	ASSERT_TRUE(queue.current());
+	EXPECT_EQ(queue.current()->title, "Magnet link copied");
+	queue.enqueue({});
+	EXPECT_EQ(queue.pendingCount(), 0U);
 }
 
 TEST(UiNotificationTest, NotificationQueueCoalescesEquivalentMessages)

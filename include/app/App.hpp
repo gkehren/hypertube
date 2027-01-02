@@ -29,6 +29,10 @@ public:
 	WatchedFolderService &watchedFolders() { return watchedFolders_; }
 
 private:
+	static WatchedFolderOptions watchedFolderOptions();
+	// Waits until the list is on the disk. Not for the UI thread.
+	Result saveTorrentList();
+
 	ConfigManager torrentsConfigManager_;
 	ConfigManager settingsConfigManager_;
 	// The network starts once initialize() has applied the saved settings.

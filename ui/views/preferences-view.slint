@@ -108,8 +108,8 @@ component SwitchRow inherits SettingRow {
     ToggleSwitch {
         label: root.title;
         enabled: root.enabled;
-        checked <=> root.checked;
-        toggled => { PreferencesStore.touch(); }
+        checked: root.checked;
+        toggled(on) => { root.checked = on; PreferencesStore.touch(); }
     }
 }
 
@@ -414,8 +414,8 @@ component ConnectionPage inherits Page {
                 width: 110px;
                 label: "Type of proxy";
                 options: PreferencesStore.proxy-types;
-                current <=> PreferencesStore.proxy-type;
-                selected => { PreferencesStore.touch(); }
+                current: PreferencesStore.proxy-type;
+                selected(index) => { PreferencesStore.proxy-type = index; PreferencesStore.touch(); }
             }
             TextField {
                 label: "Proxy address";

@@ -1251,6 +1251,7 @@ Result TorrentManager::setFilePriority(const lt::info_hash_t &hash, int fileInde
 	try
 	{
 		handle.file_priority(lt::file_index_t(fileIndex), static_cast<lt::download_priority_t>(priority));
+		showFilePriority(hash, fileIndex, priority);
 		refreshDetailsNow(hash, TorrentDetailSection::Files);
 		return Result::Success();
 	}
@@ -1275,6 +1276,7 @@ Result TorrentManager::setAllFilePriorities(const lt::info_hash_t &hash, int pri
 			return Result::Failure("The file list is not available yet", ResultCode::Unavailable, true);
 		handle.prioritize_files(std::vector<lt::download_priority_t>(
 			static_cast<std::size_t>(metadata->num_files()), static_cast<lt::download_priority_t>(priority)));
+		showFilePriority(hash, std::nullopt, priority);
 		refreshDetailsNow(hash, TorrentDetailSection::Files);
 		return Result::Success();
 	}
@@ -1350,6 +1352,21 @@ Result TorrentManager::moveStorage(const lt::info_hash_t &hash, const std::strin
 	{
 		return Result::Failure("Unable to move the data: " + std::string(e.what()), ResultCode::Storage);
 	}
+}
+
+void TorrentManager::showFilePriority(const lt::info_hash_t &hash, std::optional<int> fileIndex, int priority)
+{
+	std::lock_guard<std::mutex> lock(detailMutex);
+	auto &cache = detailCache[detailSectionIndex(TorrentDetailSection::Files)];
+	const auto found = cache.find(hash);
+	if (found == cache.end() || !found->second)
+		return;
+	// Readers keep the snapshot they already have, so it is replaced.
+	auto updated = std::make_shared<TorrentDetailsSnapshot>(*found->second);
+	for (auto &file : updated->files)
+		if (!fileIndex || file.index == *fileIndex)
+			file.priority = priority;
+	found->second = std::move(updated);
 }
 
 void TorrentManager::refreshDetailsNow(const lt::info_hash_t &hash, TorrentDetailSection section)

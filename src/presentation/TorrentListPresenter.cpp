@@ -92,11 +92,29 @@ std::string TorrentListPresenter::idForHash(const lt::info_hash_t &hash)
 void TorrentListPresenter::setCategoryFilter(int filter)
 {
 	categoryFilter_ = std::clamp(filter, 0, 7);
+	deselectHiddenRows();
 }
 
 void TorrentListPresenter::setTextFilter(std::string filter)
 {
 	textFilter_ = std::move(filter);
+	deselectHiddenRows();
+}
+
+void TorrentListPresenter::deselectHiddenRows()
+{
+	if (selectedIds_.empty())
+		return;
+	// A command must not reach a torrent that the user can no longer see.
+	const auto rows = buildRows();
+	std::unordered_set<std::string> visible;
+	for (const auto &row : rows)
+		visible.insert(row.id);
+	std::erase_if(selectedIds_, [&visible](const std::string &id) { return !visible.contains(id); });
+	std::erase_if(selectedIdSet_, [&visible](const std::string &id) { return !visible.contains(id); });
+	if (!isSelected(selectionAnchorId_))
+		selectionAnchorId_.clear();
+	choosePrimaryFromSelection(rows);
 }
 
 void TorrentListPresenter::setSort(TorrentSortField field, bool ascending)
@@ -585,11 +603,22 @@ TorrentBatchResult TorrentListPresenter::executeCommand(const std::vector<std::s
 		}
 		hashes.push_back(*hash);
 	}
+	auto names = namesOf(ids);
 	const auto operations = torrentManager.executeCommand(hashes, command);
 	result.succeeded = operations.succeeded;
 	for (const auto &failure : operations.failures)
-		result.failures.push_back({idForHash(failure.hash), failure.message});
+		result.failures.push_back({idForHash(failure.hash), failure.message, names[idForHash(failure.hash)]});
 	return result;
+}
+
+std::unordered_map<std::string, std::string> TorrentListPresenter::namesOf(const std::vector<std::string> &ids)
+{
+	ensurePresentationCurrent();
+	std::unordered_map<std::string, std::string> names;
+	for (const auto &id : ids)
+		if (const auto found = presentation_.indexById.find(id); found != presentation_.indexById.end())
+			names.emplace(id, presentation_.allRows[found->second].name);
+	return names;
 }
 
 Result TorrentListPresenter::removeTorrent(const std::string &id, TorrentRemovalMode mode)
@@ -616,10 +645,11 @@ TorrentBatchResult TorrentListPresenter::removeTorrents(const std::vector<std::s
 		}
 		hashes.push_back(*hash);
 	}
+	auto names = namesOf(ids);
 	const auto operations = torrentManager.removeTorrents(hashes, mode);
 	result.succeeded = operations.succeeded;
 	for (const auto &failure : operations.failures)
-		result.failures.push_back({idForHash(failure.hash), failure.message});
+		result.failures.push_back({idForHash(failure.hash), failure.message, names[idForHash(failure.hash)]});
 	reconcileSelection();
 	return result;
 }

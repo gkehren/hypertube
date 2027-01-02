@@ -72,6 +72,8 @@ measured latency.
 - **Preferences > Speed** holds the normal limits, such as `500 KB/s` or
   `2 MB/s`, named profiles, and a weekly schedule that picks a profile. The
   speed limit in the status bar applies a profile, or no limit, for a while.
+  Rules follow the clock of the computer: when the time changes in spring, the
+  skipped hour does not occur, and in autumn the repeated hour matches twice.
 - **Preferences > Automation** holds the watched folders. Each new `.torrent`
   file in one of them is added by itself, then kept, archived, or deleted.
 - **Preferences > General** sets how many torrents run at the same time, and the

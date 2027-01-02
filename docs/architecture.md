@@ -98,7 +98,10 @@ when they change.
 folders. One worker thread polls them every two seconds, because native change
 notifications are not delivered for most network shares. A file is read once
 its size stays the same, and it is archived or deleted only after the torrent
-is accepted. `App` stops the worker before the torrents are saved.
+is accepted and the list of torrents is written to the disk. Files that stay in
+place are remembered in `watched-files.txt`, in the data directory, so that a
+torrent you removed does not come back at the next start. `App` stops the worker
+before the torrents are saved.
 
 ### SearchEngine
 
@@ -155,6 +158,7 @@ The CMake project builds:
 - `hypertube_torrent`: libtorrent session and torrent operations;
 - `hypertube_search`: search provider and HTTP service;
 - `hypertube_presentation`: toolkit-neutral DTOs, presenters, and persistence controllers;
+- `hypertube_automation`: bandwidth schedule and watched folders;
 - `hypertube_slint_models`: Slint model adapters for stable row and log updates;
 - `hypertube_slint_controller`: Slint-facing controllers, refresh coordination, and dialogs;
 - `hypertube`: the Slint application executable;

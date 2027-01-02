@@ -165,7 +165,7 @@ The root `CMakeLists.txt` orchestrates clean modular sub-scripts located in `cma
 
 - `CompilerOptions.cmake`: Target-based compiler flags, warnings, LTO, native tuning, and sanitizers.
 - `Dependencies.cmake`: Apple prefix paths, `SLINT_STYLE` cache defaults, third-party package lookup (nlohmann_json, libtorrent, cURL, pugixml, Slint), and platform system libraries.
-- `HypertubeTargets.cmake`: Core static libraries (`hypertube_utils`, `hypertube_config`, `hypertube_torrent`, `hypertube_search`, `hypertube_presentation`, `hypertube_app`).
+- `HypertubeTargets.cmake`: Core static libraries (`hypertube_utils`, `hypertube_config`, `hypertube_torrent`, `hypertube_search`, `hypertube_presentation`, `hypertube_automation`, `hypertube_app`).
 - `SlintFrontend.cmake`: Production frontend libraries (`hypertube_slint_models`, `hypertube_slint_controller`) and the main executable (`hypertube`).
 - `SlintTools.cmake`: Slint preview compilation target (`slint-preview-check`), snapshot runner, and renderer benchmarks.
 - `Packaging.cmake`: Portable installation rules (`runtime` component) and CPack archive generation.
@@ -176,11 +176,14 @@ The root `CMakeLists.txt` orchestrates clean modular sub-scripts located in `cma
 hypertube
   └── hypertube_slint_controller
         ├── hypertube_app
+        │     ├── hypertube_automation
         │     ├── hypertube_torrent
         │     ├── hypertube_search
         │     ├── hypertube_config
-        │     └── hypertube_presentation
-        │           └── hypertube_utils
+        │     └── hypertube_utils
+        ├── hypertube_presentation
+        │     ├── hypertube_torrent
+        │     └── hypertube_search
         └── hypertube_slint_models
               └── hypertube_utils
 ```

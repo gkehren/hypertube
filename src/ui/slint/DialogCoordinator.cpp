@@ -142,6 +142,8 @@ void DialogCoordinator::sourceEdited(const std::string &value)
 void DialogCoordinator::browseSource()
 {
 	picker_.pickTorrentFile([this](const DialogSelection &selection) {
+		if (window_.global<DialogStore>().get_open() != DialogKind::AddTorrent)
+			return;
 		if (selection.status == DialogSelectionStatus::Selected && selection.path)
 			setSource(selection.path->string());
 		else if (selection.status != DialogSelectionStatus::Cancelled)
@@ -151,7 +153,11 @@ void DialogCoordinator::browseSource()
 
 void DialogCoordinator::browseDirectory()
 {
-	picker_.pickDirectory([this](const DialogSelection &selection) {
+	const auto dialog = window_.global<DialogStore>().get_open();
+	picker_.pickDirectory([this, dialog](const DialogSelection &selection) {
+		// Another dialog may have replaced the one that asked.
+		if (window_.global<DialogStore>().get_open() != dialog)
+			return;
 		if (selection.status == DialogSelectionStatus::Selected && selection.path)
 			window_.global<DialogStore>().set_directory(toSharedString(selection.path->string()));
 		else if (selection.status != DialogSelectionStatus::Cancelled)

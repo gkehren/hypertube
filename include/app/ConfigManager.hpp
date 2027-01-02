@@ -79,7 +79,7 @@ public:
 	PreferencesSettings getPreferencesSettings() const;
 
 	// Encoded and written by the save worker, and skipped when nothing changed.
-	void saveTorrents(std::vector<PersistedTorrent> torrents);
+	SaveHandle saveTorrents(std::vector<PersistedTorrent> torrents);
 	Result loadTorrents(const std::string &path, std::vector<TorrentConfigData> &outTorrents);
 	// Move an unreadable torrent list and its backup aside so that the next
 	// save cannot overwrite them. After a failure, torrent saves retry this

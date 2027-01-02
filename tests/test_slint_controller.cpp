@@ -172,7 +172,41 @@ TEST_F(SlintControllerTest, RefreshKeepsTheSpeedLimitBeingTyped)
 	// A limit changed elsewhere is still shown.
 	ASSERT_TRUE(detailsPresenter.setSpeedLimits(5000, 0));
 	showAll();
-	EXPECT_EQ(text(detailsStore().get_download_limit()), "4.9 KB/s");
+	EXPECT_EQ(text(detailsStore().get_download_limit()), "5000 B/s");
+}
+
+TEST_F(SlintControllerTest, FailuresNameTheTorrentsEvenOnceRemoved)
+{
+	// A folder that is not empty cannot be deleted like a file.
+	for (const char *name : {"alpha", "bravo"})
+	{
+		const auto source = directory / (std::string(name) + ".torrent");
+		std::filesystem::remove(source);
+		std::filesystem::create_directories(source / "inside");
+	}
+	torrents.selectAll();
+	ASSERT_EQ(torrentStore().get_selected_count(), 2);
+	torrents.askRemove();
+	torrents.confirmRemove(RemovalMode::DeleteSource);
+
+	EXPECT_EQ(torrentStore().get_rows()->row_count(), 0U);
+	ASSERT_FALSE(notifications.empty());
+	const std::string &message = notifications.back().message;
+	EXPECT_NE(message.find("alpha: "), std::string::npos) << message;
+	EXPECT_NE(message.find("bravo: "), std::string::npos) << message;
+}
+
+TEST_F(SlintControllerTest, FilteringDeselectsTheTorrentsItHides)
+{
+	torrents.selectAll();
+	ASSERT_EQ(torrentStore().get_selected_count(), 2);
+	torrents.setTextFilter("alpha");
+	EXPECT_EQ(torrentStore().get_selected_count(), 1);
+	EXPECT_EQ(text(detailsStore().get_summary().name), "alpha");
+
+	torrents.setTextFilter("nothing matches");
+	EXPECT_EQ(torrentStore().get_selected_count(), 0);
+	EXPECT_EQ(detailsStore().get_state(), LoadState::Empty);
 }
 
 TEST_F(SlintControllerTest, InvalidLimitIsReportedNextToItsField)

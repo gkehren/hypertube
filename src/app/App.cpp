@@ -15,8 +15,23 @@ App::App()
 		options.startPaused = startPaused;
 		return torrentManager_.addTorrent(torrentPath,
 			downloadPath.empty() ? settingsConfigManager_.getDownloadPath() : downloadPath, options);
-	})
+	}, [this] { return saveTorrentList(); }, watchedFolderOptions())
 {
+}
+
+WatchedFolderOptions App::watchedFolderOptions()
+{
+	WatchedFolderOptions options;
+	options.historyFile = Utils::AppPaths::dataDirectory() / "watched-files.txt";
+	return options;
+}
+
+Result App::saveTorrentList()
+{
+	std::vector<ManagedTorrent> snapshot;
+	if (const Result resume = torrentManager_.getPersistenceSnapshot(snapshot, std::chrono::seconds(5), true); !resume)
+		return resume;
+	return torrentsConfigManager_.saveTorrents(torrentManager_.toPersistedTorrents(snapshot)).get();
 }
 
 Result App::applyAutomation(const PreferencesSettings &settings)
