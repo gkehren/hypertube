@@ -1,244 +1,264 @@
 #include "SlintAppController.hpp"
 
-#include <algorithm>
-
 #include "AppPaths.hpp"
 #include "CredentialStore.hpp"
 #include "Logger.hpp"
 #include "SlintString.hpp"
+#include "SystemUtils.hpp"
+#include "utils/TorrentIdentity.hpp"
 
-Presentation::UiStateSnapshot SlintAppController::uiStateFrom(const PreferencesSettings &preferences)
+#include <algorithm>
+#include <utility>
+
+using Presentation::NotificationSeverity;
+using SlintUi::toStdString;
+
+namespace
 {
-	return {preferences.theme, preferences.ui};
-}
+constexpr std::string_view openFolderAction = "open-folder:";
 
-SlintAppController::SlintAppController(App &app, slint::ComponentHandle<MainWindow> window)
-	: app(app), window(std::move(window)), torrentPresenter(app.torrentManager()),
-	detailsPresenter(app.torrentManager(), app.systemOpener()), searchPresenter(app.searchEngine()),
-	logsPresenter(app.torrentManager()),
-	preferencesController(app.torrentManager(), app.searchEngine(), app.settingsConfigManager(),
-		[this](int theme) { this->window->set_selected_theme(static_cast<Theme>(std::clamp(theme, 0, 4))); }),
-		uiStateController(preferencesController, uiStateFrom(preferencesController.current()),
+template <typename Enum>
+Enum enumAt(int value, Enum last)
+{
+	return static_cast<Enum>(std::clamp(value, 0, static_cast<int>(last)));
+}
+} // namespace
+
+SlintAppController::SlintAppController(App &app, slint::ComponentHandle<MainWindow> window,
+	std::shared_ptr<DialogService> dialogs)
+	: app_(app), window_(std::move(window)),
+	  torrentPresenter_(app.torrentManager()),
+	  detailsPresenter_(app.torrentManager(), app.systemOpener()),
+	  searchPresenter_(app.searchEngine()),
+	  logsPresenter_(app.torrentManager()),
+	  preferencesController_(app.torrentManager(), app.searchEngine(), app.settingsConfigManager(),
+		[this](int theme) { window_->global<Tokens>().set_theme(enumAt(theme, Theme::HighContrast)); }),
+	  uiStateController_(preferencesController_, uiStateFrom(preferencesController_.current()),
 		[this](const Presentation::UiStateSnapshot &state) { applyUiState(state); },
 		[this](const Result &result) {
-			this->window->set_preferences_state_message(SlintUi::toSharedString("Layout rolled back: " + result.message));
+			notify_({NotificationSeverity::Warning, "The layout was not saved", result.message});
 		}),
-	addController(), dialogService(createDialogService()),
-	categoryModel_(std::make_shared<slint::VectorModel<CategoryRow>>()),
-	recentSearchModel_(std::make_shared<slint::VectorModel<slint::SharedString>>())
+	  notifications_(app.systemOpener(), *window_, [this](const std::string &action) { runToastAction(action); }),
+	  notify_([this](Presentation::UiNotification notification) { notifications_.notify(std::move(notification)); }),
+	  picker_(std::move(dialogs), alive_),
+	  torrents_(torrentPresenter_, detailsPresenter_, *window_, [this] { showTorrents(); }, [this] { saveLayout(); }, notify_),
+	  details_(detailsPresenter_, *window_, [this] { showTorrents(); }, [this] { saveLayout(); }, notify_),
+	  search_(searchPresenter_, *window_, [this] { searchRefresh_.forceRefresh(); }, notify_),
+	  logs_(logsPresenter_, logModel_, *window_, notify_),
+	  preferences_(preferencesController_, picker_, *window_),
+	  dialogs_(app.torrentManager(), picker_, *window_, alive_,
+		[this] { return preferencesController_.current().downloadPath; }, [this] { showTorrents(); }, notify_),
+	  transfer_(app, *window_, alive_, [this] { return preferencesController_.current().downloadPath; }, notify_),
+	  torrentRefresh_(app.torrentManager(), torrentPresenter_, torrentModel_, *window_),
+	  searchRefresh_(searchPresenter_, app.searchEngine(), app.torrentManager(), *window_),
+	  logRefresh_(logsPresenter_, logModel_, *window_),
+	  detailsRefresh_(torrentPresenter_, detailsPresenter_, detailsModel_, *window_)
 {
-	torrentUiController_ = std::make_unique<SlintUi::TorrentUiController>(torrentPresenter, *window, detailsPresenter,
-		[this] { refresh(); }, [this] { if (detailsRefreshCoordinator_) detailsRefreshCoordinator_->reset(); }, sortField_, sortAscending_, torrentViewDirty_,
-		pendingRemoveId_);
-	searchUiController_ = std::make_unique<SlintUi::SearchUiController>(searchPresenter, *window,
-		[this] { if (searchRefreshCoordinator_) searchRefreshCoordinator_->forceRefresh(); });
-	detailsUiController_ = std::make_unique<SlintUi::DetailsUiController>(detailsPresenter, *window,
-		[this] { refresh(); }, selectedDetailsTab_, [this] { if (detailsRefreshCoordinator_) detailsRefreshCoordinator_->reset(); },
-		[this](int tab) {
-			auto state = currentUiState();
-			state.layout.selectedDetailsTab = tab;
-			uiStateController.request(state);
-		});
-	preferencesUiController_ = std::make_unique<SlintUi::PreferencesUiController>(preferencesController,
-		uiStateController, *window, [this] { return currentUiState(); });
-	dialogCoordinator_ = std::make_unique<SlintUi::DialogCoordinator>(app, addController, preferencesController,
-		searchPresenter, *dialogService, *window, [this] { refresh(); });
-	appShellController_ = std::make_unique<SlintUi::AppShellController>(logsPresenter, logModelAdapter, *window,
-		uiStateController, [this] { return currentUiState(); }, torrentViewDirty_,
-		[this] { if (detailsRefreshCoordinator_) detailsRefreshCoordinator_->reset(); }, [this] { refresh(); }, searchFocusRequest_);
-	torrentRefreshCoordinator_ = std::make_unique<SlintUi::TorrentRefreshCoordinator>(app.torrentManager(),
-		torrentPresenter, modelAdapter, categoryModel_, *window, torrentViewDirty_, visibleTorrentRows_);
-	searchRefreshCoordinator_ = std::make_unique<SlintUi::SearchRefreshCoordinator>(searchPresenter,
-		app.searchEngine(), searchModelAdapter, favoritesModelAdapter, recentSearchModel_, *window);
-	logRefreshCoordinator_ = std::make_unique<SlintUi::LogRefreshCoordinator>(logsPresenter, logModelAdapter, *window);
-	detailsRefreshCoordinator_ = std::make_unique<SlintUi::DetailsRefreshCoordinator>(torrentPresenter,
-		detailsPresenter, detailsModelAdapter, *window, selectedDetailsTab_, visibleTorrentRows_);
-	notificationController_ = std::make_unique<SlintUi::NotificationController>(app.systemOpener(), torrentPresenter, *window);
+	preferencesController_.setAutomationCallback(
+		[this](const PreferencesSettings &settings) { return app_.applyAutomation(settings); });
 }
 
 SlintAppController::~SlintAppController()
 {
-	if (isAlive_)
-		*isAlive_ = false;
+	*alive_ = false;
 }
 
 void SlintAppController::bind()
 {
-	window->on_request_close([] {
-		slint::quit_event_loop();
-	});
-	window->window().on_close_requested([] {
+	window_->window().on_close_requested([] {
 		slint::quit_event_loop();
 		return slint::CloseRequestResponse::HideWindow;
 	});
-	window->on_refresh_torrents([this] { refresh(); });
-	window->on_select_torrent([this](const slint::SharedString &id) {
-		torrentUiController_->select(std::string(id.begin(), id.end()));
+	bindShell();
+	bindTorrents();
+	bindDetails();
+	bindSearch();
+	bindLogs();
+	bindPreferences();
+	bindDialogs();
+}
+
+void SlintAppController::bindShell()
+{
+	const auto &shell = window_->global<AppState>();
+	shell.on_navigate([this](AppTab tab) { navigate(tab); });
+	shell.on_layout_changed([this] {
+		saveLayout();
+		detailsRefresh_.invalidate();
 	});
-	window->on_execute_torrent_command([this](const slint::SharedString &id, UiTorrentCommand command) {
-		torrentUiController_->executeCommand(std::string(id.begin(), id.end()), command);
+	shell.on_quit([] { slint::quit_event_loop(); });
+
+	const auto &transfer = window_->global<TransferStore>();
+	transfer.on_override_limits([this](int profile, int minutes) { transfer_.overrideLimits(profile, minutes); });
+	transfer.on_clear_override([this] { transfer_.clearOverride(); });
+
+	const auto &toast = window_->global<ToastStore>();
+	toast.on_dismiss([this] { notifications_.dismiss(); });
+	toast.on_trigger([this] { notifications_.activateAction(); });
+}
+
+void SlintAppController::bindTorrents()
+{
+	const auto &store = window_->global<TorrentStore>();
+	store.on_select([this](const auto &id, bool toggle, bool range) { torrents_.select(toStdString(id), toggle, range); });
+	store.on_select_all([this] { torrents_.selectAll(); });
+	store.on_clear_selection([this] { torrents_.clearSelection(); });
+	store.on_move_selection([this](int offset, bool extend) { torrents_.moveSelection(offset, extend); });
+	store.on_sort_by([this](TorrentSort field) { torrents_.sortBy(field); });
+	store.on_set_category([this](TorrentCategory category) { torrents_.setCategory(category); });
+	store.on_set_filter([this](const auto &filter) { torrents_.setTextFilter(toStdString(filter)); });
+	store.on_run([this](UiTorrentCommand command) { torrents_.run(command); });
+	store.on_remove([this] { torrents_.askRemove(); });
+	store.on_move_data([this] { torrents_.askMove(); });
+	store.on_copy_magnet([this] { torrents_.copyMagnet(); });
+	store.on_open_folder([this] { torrents_.openFolder(); });
+	store.on_preview([this] { details_.preview(); });
+	store.on_toggle_paused([this](const auto &id) { torrents_.togglePaused(toStdString(id)); });
+	store.on_pause_all([this] { torrents_.pauseAll(); });
+	store.on_resume_all([this] { torrents_.resumeAll(); });
+}
+
+void SlintAppController::bindDetails()
+{
+	const auto &store = window_->global<DetailsStore>();
+	store.on_select_tab([this](DetailsTab tab) { details_.selectTab(tab); });
+	store.on_preview_file([this](int index) { details_.previewFile(index); });
+	store.on_set_file_priority([this](int index, int priority) { details_.setFilePriority(index, priority); });
+	store.on_set_all_priorities([this](int priority) { details_.setAllPriorities(priority); });
+	store.on_copy_text([this](const auto &text) { details_.copyText(toStdString(text)); });
+	store.on_add_tracker([this] { details_.askTracker(); });
+	store.on_remove_tracker([this](const auto &url) { details_.removeTracker(toStdString(url)); });
+	store.on_apply_limits([this](const auto &download, const auto &upload) {
+		details_.applyLimits(toStdString(download), toStdString(upload));
 	});
-	window->on_remove_torrent([this](const slint::SharedString &id) {
-		torrentUiController_->remove(std::string(id.begin(), id.end()));
+	store.on_set_sequential([this](bool enabled) { details_.setSequential(enabled); });
+}
+
+void SlintAppController::bindSearch()
+{
+	const auto &store = window_->global<SearchStore>();
+	store.on_execute([this](const auto &query) { search_.execute(toStdString(query)); });
+	store.on_cancel([this] { search_.cancel(); });
+	store.on_load_more([this] { search_.loadMore(); });
+	store.on_sort_by([this](SearchSort field) { search_.sortBy(field); });
+	store.on_add([this](const auto &id) {
+		if (const auto *result = search_.find(toStdString(id)); result && !result->magnetUri.empty())
+			dialogs_.openAdd(result->magnetUri, result->name);
 	});
-	window->on_confirm_remove([this](RemovalMode mode) { torrentUiController_->confirmRemove(mode); });
-	window->on_cancel_remove([this] { torrentUiController_->cancelRemove(); });
-	window->on_torrents_tab([this] { appShellController_->setActiveTab(AppTab::Torrents); });
-	window->on_search_tab([this] { appShellController_->setActiveTab(AppTab::Search); });
-	window->on_favorites_tab([this] { appShellController_->setActiveTab(AppTab::Favorites); });
-	window->on_preferences_tab([this] { appShellController_->setActiveTab(AppTab::Preferences); });
-	window->on_logs_tab([this] { appShellController_->setActiveTab(AppTab::Logs); });
-	window->on_select_category([this](TorrentCategory filter) { torrentUiController_->setCategory(filter); });
-	window->on_filter_torrents([this](const slint::SharedString &filter) {
-		torrentUiController_->setTextFilter(std::string(filter.begin(), filter.end()));
+	store.on_copy_magnet([this](const auto &id) { search_.copyMagnet(toStdString(id)); });
+	store.on_toggle_favorite([this](const auto &id) { search_.toggleFavorite(toStdString(id)); });
+	store.on_remove_favorite([this](const auto &id) { search_.removeFavorite(toStdString(id)); });
+	store.on_clear_history([this] { search_.clearHistory(); });
+}
+
+void SlintAppController::bindLogs()
+{
+	const auto &store = window_->global<LogStore>();
+	store.on_set_level([this](LogLevel level, bool enabled) { logs_.setLevel(level, enabled); });
+	store.on_set_filter([this](const auto &filter) { logs_.setTextFilter(toStdString(filter)); });
+	store.on_clear([this] { logs_.clear(); });
+	store.on_export([this] { logs_.exportReport(); });
+	store.on_copy([this](const auto &text) { logs_.copy(toStdString(text)); });
+}
+
+void SlintAppController::bindPreferences()
+{
+	const auto &store = window_->global<PreferencesStore>();
+	store.on_change_theme([this](Theme theme) {
+		window_->global<Tokens>().set_theme(theme);
+		lastSystemThemePoll_ = {};
+		pollSystemTheme();
+		saveLayout();
 	});
-	window->on_sort_torrents([this](TorrentSort field) { torrentUiController_->sort(field); });
-	window->on_execute_search([this](const slint::SharedString &query) {
-		searchUiController_->execute(std::string(query.begin(), query.end()));
-	});
-	window->on_cancel_search([this] { searchUiController_->cancel(); });
-	window->on_load_more_search([this] { searchUiController_->loadMore(); });
-	window->on_select_search_result([this](const slint::SharedString &id) {
-		if (searchUiController_->select(std::string(id.begin(), id.end())))
-			window->set_search_state_message(slint::SharedString("Result selected; choose Add torrent to continue."));
-	});
-	window->on_toggle_search_favorite([this](const slint::SharedString &id) {
-		searchUiController_->toggleFavorite(std::string(id.begin(), id.end()));
-	});
-	window->on_add_search_result([this](const slint::SharedString &id) {
-		dialogCoordinator_->addSelectedSearchResult(std::string(id.begin(), id.end()));
-	});
-	window->on_select_details_tab([this](DetailsTab tab) { detailsUiController_->setTab(tab); });
-	window->on_details_action([this](DetailsAction action) { detailsUiController_->action(action); });
-	window->on_preview_detail_file([this](int index) { detailsUiController_->previewFile(index); });
-	window->on_set_file_priority([this](int index, int priority) { detailsUiController_->setFilePriority(index, priority); });
-	window->on_set_speed_limits([this](const slint::SharedString &download, const slint::SharedString &upload) {
-		detailsUiController_->setSpeedLimits(std::string(download.begin(), download.end()), std::string(upload.begin(), upload.end()));
-	});
-	window->on_set_sequential([this](bool enabled) { detailsUiController_->setSequential(enabled); });
-	window->on_clear_logs([this] { appShellController_->clearLogs(); });
-	window->on_export_diagnostics([this] { appShellController_->exportDiagnostics(); });
-	window->on_set_log_filter([this](LogLevel level, bool enabled) { appShellController_->setLogFilter(level, enabled); });
-	window->on_toggle_log_autoscroll([this](bool enabled) { appShellController_->setLogAutoscroll(enabled); });
-	window->on_change_theme([this](Theme theme) { preferencesUiController_->changeTheme(theme); });
-	window->on_toggle_sidebar([this] { preferencesUiController_->toggleSidebar(); });
-	window->on_browse_preference_directory([this] { dialogCoordinator_->browsePreferenceDirectory(); });
-	window->on_apply_preferences([this] {
-		preferencesUiController_->apply();
-		window->set_preferences_saving(preferencesController.isSaving());
-	});
-	window->on_resize_layout([this](int sidebarWidth, int bottomPanelHeight) {
-		preferencesUiController_->resizeLayout(sidebarWidth, bottomPanelHeight);
-	});
-	window->on_add_torrent([this] { dialogCoordinator_->openAddDialog(); });
-	window->on_submit_add_magnet([this](const slint::SharedString &magnet, const slint::SharedString &savePath) {
-		dialogCoordinator_->submitMagnet(std::string(magnet.begin(), magnet.end()), std::string(savePath.begin(), savePath.end()));
-	});
-	window->on_submit_add_file([this](const slint::SharedString &path, const slint::SharedString &savePath) {
-		dialogCoordinator_->submitTorrentFile(std::string(path.begin(), path.end()), std::string(savePath.begin(), savePath.end()));
-	});
-	window->on_cancel_add([this] { dialogCoordinator_->cancelAdd(); });
-	window->on_browse_torrent_file([this] { dialogCoordinator_->browseTorrentFile(); });
-	window->on_browse_save_directory([this] { dialogCoordinator_->browseSaveDirectory(); });
-	window->on_navigate_torrent([this](int direction) { torrentUiController_->navigate(direction); });
-	window->on_focus_search([this] { appShellController_->focusSearch(); });
-	window->on_copy_magnet([this](const slint::SharedString &id) { torrentUiController_->copyMagnet(std::string(id.begin(), id.end())); });
-	window->on_select_search_history([this](const slint::SharedString &query) {
-		searchUiController_->selectHistory(std::string(query.begin(), query.end()));
-	});
-	window->on_clear_search_history([this] { searchUiController_->clearHistory(); });
-	window->on_remove_favorite([this](const slint::SharedString &id) {
-		searchUiController_->removeFavorite(std::string(id.begin(), id.end()));
-	});
-	window->on_clear_torznab_secret([this] { preferencesUiController_->clearTorznabSecret(); });
-	window->on_clear_proxy_secret([this] { preferencesUiController_->clearProxySecret(); });
-	window->on_show_about([this] { appShellController_->showAbout(); });
-	window->on_cancel_dialogs([this] {
-		dialogCoordinator_->cancelAdd();
-		torrentUiController_->cancelRemove();
-	});
+	store.on_save([this] { preferences_.save(); });
+	store.on_discard([this] { preferences_.discard(); });
+	store.on_browse_download_path([this] { preferences_.browseDownloadPath(); });
+	store.on_add_profile([this] { preferences_.addProfile(); });
+	store.on_update_profile([this](int index, const ProfileRow &row) { preferences_.updateProfile(index, row); });
+	store.on_remove_profile([this](int index) { preferences_.removeProfile(index); });
+	store.on_add_rule([this] { preferences_.addRule(); });
+	store.on_update_rule([this](int index, const RuleRow &row) { preferences_.updateRule(index, row); });
+	store.on_remove_rule([this](int index) { preferences_.removeRule(index); });
+	store.on_add_folder([this] { preferences_.addFolder(); });
+	store.on_update_folder([this](int index, const WatchedFolderRow &row) { preferences_.updateFolder(index, row); });
+	store.on_remove_folder([this](int index) { preferences_.removeFolder(index); });
+	store.on_browse_folder([this](int index, int field) { preferences_.browseFolder(index, field); });
+	store.on_test_torznab([this] { preferences_.testTorznab(); });
+	store.on_test_proxy([this] { preferences_.testProxy(); });
+	store.on_cancel_test([this] { preferences_.cancelTest(); });
+}
+
+void SlintAppController::bindDialogs()
+{
+	const auto &store = window_->global<DialogStore>();
+	store.on_show([this](DialogKind kind) { dialogs_.show(kind); });
+	store.on_close([this] { dialogs_.close(); });
+	store.on_source_edited([this](const auto &source) { dialogs_.sourceEdited(toStdString(source)); });
+	store.on_browse_source([this] { dialogs_.browseSource(); });
+	store.on_browse_directory([this] { dialogs_.browseDirectory(); });
+	store.on_confirm_add([this] { dialogs_.confirmAdd(); });
+	store.on_confirm_remove([this](RemovalMode mode) { torrents_.confirmRemove(mode); });
+	store.on_confirm_move([this] { torrents_.confirmMove(); });
+	store.on_confirm_tracker([this] { details_.confirmTracker(); });
 }
 
 void SlintAppController::start()
 {
-	const auto preferences = app.settingsConfigManager().getPreferencesSettings();
-	window->set_version_text(slint::SharedString("Slint v1.17.1"));
-	window->set_startup_state(slint::SharedString("Starting"));
-	window->set_sidebar_width(std::clamp(preferences.ui.sidebarWidth, 120, 600));
-	window->set_bottom_panel_height(std::clamp(preferences.ui.bottomPanelHeight, 120, 600));
-	window->set_sidebar_collapsed(preferences.ui.sidebarCollapsed);
-	window->set_active_tab(static_cast<AppTab>(std::clamp(preferences.ui.selectedMainTab, 0, 4)));
-	window->set_category_filter(static_cast<TorrentCategory>(torrentPresenter.categoryFilter()));
-	window->set_categories(categoryModel_);
-	window->set_torrent_rows(modelAdapter.model());
-	window->set_search_rows(searchModelAdapter.model());
-	window->set_favorite_rows(favoritesModelAdapter.model());
-	window->set_detail_files(detailsModelAdapter.filesModel());
-	window->set_detail_peers(detailsModelAdapter.peersModel());
-	window->set_detail_trackers(detailsModelAdapter.trackersModel());
-	window->set_log_rows(logModelAdapter.model());
-	window->set_log_show_debug(logsPresenter.levelEnabled(Utils::LogLevel::Debug));
-	window->set_log_show_info(logsPresenter.levelEnabled(Utils::LogLevel::Info));
-	window->set_log_show_warning(logsPresenter.levelEnabled(Utils::LogLevel::Warning));
-	window->set_log_show_error(logsPresenter.levelEnabled(Utils::LogLevel::Error));
-	window->set_log_auto_scroll(true);
-	window->set_logs_state_message(slint::SharedString("Diagnostics are updated from the bounded log buffer."));
-	const auto currentPreferences = preferencesController.current();
-	selectedDetailsTab_ = std::clamp(currentPreferences.ui.selectedDetailsTab, 0, 4);
-	window->set_selected_theme(static_cast<Theme>(std::clamp(currentPreferences.theme, 0, 4)));
-	window->set_preferences_state_message(slint::SharedString("Changes are saved transactionally."));
-	window->set_preference_download_limit(SlintUi::toSharedString(std::to_string(currentPreferences.downloadSpeedLimit)));
-	window->set_preference_upload_limit(SlintUi::toSharedString(std::to_string(currentPreferences.uploadSpeedLimit)));
-	window->set_preference_download_path(SlintUi::toSharedString(currentPreferences.downloadPath));
-	window->set_preference_enable_dht(currentPreferences.enableDht);
-	window->set_preference_enable_upnp(currentPreferences.enableUpnp);
-	window->set_preference_enable_natpmp(currentPreferences.enableNatPmp);
-	window->set_preference_torznab_enabled(currentPreferences.torznabEnabled);
-	window->set_preference_torznab_url(SlintUi::toSharedString(currentPreferences.torznabUrl));
-	window->set_preference_torznab_secret_stored(Utils::CredentialStore::hasStoredCredential("torznab_api_key"));
-	window->set_preference_torznab_secret(slint::SharedString());
-	window->set_preference_proxy_enabled(currentPreferences.proxyEnabled);
-	window->set_preference_proxy_type(SlintUi::toSharedString(currentPreferences.proxyType));
-	window->set_preference_proxy_host(SlintUi::toSharedString(currentPreferences.proxyHost));
-	window->set_preference_proxy_port(SlintUi::toSharedString(std::to_string(currentPreferences.proxyPort)));
-	window->set_preference_proxy_username(SlintUi::toSharedString(currentPreferences.proxyUsername));
-	window->set_preference_proxy_secret_stored(Utils::CredentialStore::hasStoredCredential("proxy_password"));
-	window->set_preference_proxy_secret(slint::SharedString());
-	window->set_preference_clear_torznab_secret(false);
-	window->set_preference_clear_proxy_secret(false);
-	window->set_selected_details_tab(static_cast<DetailsTab>(selectedDetailsTab_));
-	window->set_add_dialog_open(false);
-	window->set_remove_dialog_open(false);
-	window->set_search_query(slint::SharedString());
-	started = true;
-	std::weak_ptr<bool> weakAlive = isAlive_;
-	Utils::CredentialStore::asyncRefreshStatus({"torznab_api_key", "proxy_password"}, [this, weakAlive]() {
-		slint::invoke_from_event_loop([this, weakAlive]() {
-			if (auto alive = weakAlive.lock())
-			{
-				if (*alive && started)
-					refreshCredentialIndicators();
-			}
+	const auto settings = preferencesController_.current();
+	window_->global<AppState>().set_version(slint::SharedString(HYPERTUBE_VERSION));
+	applyUiState(uiStateFrom(settings));
+	torrents_.restoreSort(settings.ui.sortField, settings.ui.sortAscending);
+	preferences_.load();
+	started_ = true;
+
+	// Reading the keychain can wait for the user.
+	Utils::CredentialStore::asyncRefreshStatus({"torznab_api_key", "proxy_password"},
+		[this, guard = std::weak_ptr<bool>(alive_)] {
+			slint::invoke_from_event_loop([this, guard] {
+				if (const auto alive = guard.lock(); alive && *alive && started_)
+					preferences_.refreshCredentials();
+			});
 		});
-	});
-	app.torrentManager().requestStatusRefresh();
-	searchRefreshCoordinator_->forceRefresh();
+
+	searchRefresh_.forceRefresh();
 	refresh();
-	notificationController_->drain();
-	refreshTimer.start(slint::TimerMode::Repeated, std::chrono::milliseconds(250), [this] {
-		refresh();
-		notificationController_->drain();
-	});
-	autosaveTimer.start(slint::TimerMode::Repeated, std::chrono::seconds(30), [this] { autosave(); });
+	refreshTimer_.start(slint::TimerMode::Repeated, std::chrono::milliseconds(250), [this] { refresh(); });
+	autosaveTimer_.start(slint::TimerMode::Repeated, std::chrono::seconds(30), [this] { autosave(); });
 	externalItemTimer_.start(slint::TimerMode::Repeated, std::chrono::milliseconds(500), [this] {
 		if (const auto items = externalItemSource_ ? externalItemSource_() : std::nullopt)
 		{
 			queueExternalItems(*items);
-			window->window().set_minimized(false);
+			window_->window().set_minimized(false);
 		}
 		showNextExternalItem();
 	});
 	showNextExternalItem();
+}
+
+Result SlintAppController::stop()
+{
+	refreshTimer_.stop();
+	autosaveTimer_.stop();
+	externalItemTimer_.stop();
+	started_ = false;
+
+	Result result = uiStateController_.flush();
+	preferencesController_.cancelConnectionTest();
+	const Result connectionTest = preferencesController_.waitForConnectionTest();
+	if (!connectionTest)
+		Utils::Logger::info("search", "Preferences connection test finished during shutdown: " + connectionTest.message);
+	const Result preferences = preferencesController_.waitForSave();
+	if (!preferences)
+		result = preferences;
+	if (uiStateController_.hasPending())
+	{
+		const Result finalUi = uiStateController_.flush();
+		if (!finalUi)
+			result = finalUi;
+	}
+	if (!result)
+		Utils::Logger::warning("app", "Slint preferences could not be finalized: " + result.message);
+	return result;
 }
 
 void SlintAppController::queueExternalItems(const std::vector<std::string> &items)
@@ -258,115 +278,162 @@ void SlintAppController::queueExternalItems(const std::vector<std::string> &item
 void SlintAppController::showNextExternalItem()
 {
 	// Never replace a dialog the user is filling in.
-	if (externalItems_.empty() || window->get_add_dialog_open() || window->get_remove_dialog_open())
+	if (externalItems_.empty() || dialogs_.isOpen())
 		return;
 	const std::string item = std::move(externalItems_.front());
 	externalItems_.pop_front();
-	dialogCoordinator_->openExternalItem(item);
-}
-
-Result SlintAppController::stop()
-{
-	refreshTimer.stop();
-	autosaveTimer.stop();
-	externalItemTimer_.stop();
-	started = false;
-
-	Result result = uiStateController.flush();
-	const Result preferences = preferencesController.waitForSave();
-	if (!preferences)
-		result = preferences;
-	if (uiStateController.hasPending())
-	{
-		const Result finalUi = uiStateController.flush();
-		if (!finalUi)
-			result = finalUi;
-	}
-	if (!result)
-		Utils::Logger::warning("app", "Slint preferences could not be finalized: " + result.message);
-	return result;
+	dialogs_.openAdd(item);
 }
 
 void SlintAppController::refresh()
 {
-	window->set_preferences_saving(preferencesController.isSaving());
-	const auto activeTab = window->get_active_tab();
-	searchRefreshCoordinator_->refreshIfNeeded(activeTab);
-	if (uiStateController.hasPending())
-	{
-		uiStateController.poll();
-		if (preferencesController.lastCompletedSaveKind() == Presentation::PreferencesController::SaveKind::Preferences)
-			refreshCredentialIndicators();
-	}
-	else if (const auto saveResult = preferencesController.pollSave())
-	{
-		if (preferencesController.lastCompletedSaveKind() == Presentation::PreferencesController::SaveKind::Preferences)
-			refreshCredentialIndicators();
-		window->set_preferences_state_message(SlintUi::toSharedString(saveResult->success
-			? "Preferences saved" : saveResult->message));
-	}
+	pollPreferences();
+	pollSystemTheme();
+	details_.poll();
+	transfer_.tick();
 
-	if (auto snapshotRes = app.torrentManager().pollPersistenceSnapshot())
+	if (auto snapshot = app_.torrentManager().pollPersistenceSnapshot())
 	{
-		if (snapshotRes->success)
-		{
-			app.torrentsConfigManager().saveTorrents(std::move(snapshotRes->torrents));
-		}
+		if (snapshot->success)
+			app_.torrentsConfigManager().saveTorrents(std::move(snapshot->torrents));
 		else
-		{
-			Utils::Logger::warning("app", "Autosave fast-resume snapshot failed: " + snapshotRes->errorMessage);
-		}
+			Utils::Logger::warning("app", "Autosave fast-resume snapshot failed: " + snapshot->errorMessage);
 	}
 
-	window->set_preferences_saving(preferencesController.isSaving());
-	logRefreshCoordinator_->refresh(activeTab);
-	torrentRefreshCoordinator_->refresh(activeTab);
-	detailsRefreshCoordinator_->refresh(activeTab);
+	const auto tab = window_->global<AppState>().get_active_tab();
+	reportTorrentEvents(logRefresh_.refresh(tab));
+	searchRefresh_.refreshIfNeeded(tab);
+	torrentRefresh_.refresh(tab);
+	detailsRefresh_.refresh(tab);
+	notifications_.drain();
 }
-void SlintAppController::refreshCredentialIndicators()
+
+void SlintAppController::showTorrents()
 {
-	window->set_preference_torznab_secret_stored(
-		Utils::CredentialStore::hasStoredCredential("torznab_api_key"));
-	window->set_preference_proxy_secret_stored(
-		Utils::CredentialStore::hasStoredCredential("proxy_password"));
+	const auto tab = window_->global<AppState>().get_active_tab();
+	torrentRefresh_.invalidate();
+	detailsRefresh_.invalidate();
+	torrentRefresh_.refresh(tab);
+	detailsRefresh_.refresh(tab);
+}
+
+void SlintAppController::pollPreferences()
+{
+	preferences_.poll();
+	if (const auto result = uiStateController_.poll())
+		preferences_.saveFinished(*result);
+}
+
+void SlintAppController::pollSystemTheme()
+{
+	const auto &tokens = window_->global<Tokens>();
+	const auto now = std::chrono::steady_clock::now();
+	if (tokens.get_theme() != Theme::System
+		|| (lastSystemThemePoll_ != std::chrono::steady_clock::time_point{}
+			&& now - lastSystemThemePoll_ < std::chrono::seconds(5)))
+		return;
+	lastSystemThemePoll_ = now;
+	tokens.set_system_dark(Utils::SystemUtils::systemPrefersDarkTheme());
+}
+
+void SlintAppController::reportTorrentEvents(const std::vector<TorrentEvent> &events)
+{
+	for (const auto &event : events)
+	{
+		Presentation::UiNotification notification;
+		notification.message = event.message;
+		switch (event.type)
+		{
+		case TorrentEventType::Finished:
+			notification.severity = NotificationSeverity::Success;
+			notification.title = "Download finished";
+			if (event.hash)
+			{
+				notification.actionLabel = "Open folder";
+				notification.actionId = std::string(openFolderAction) + Utils::TorrentIdentity::id(*event.hash);
+			}
+			break;
+		case TorrentEventType::StorageMoved:
+			notification.severity = NotificationSeverity::Success;
+			notification.title = "Data moved";
+			break;
+		case TorrentEventType::StorageMoveFailed:
+			notification.severity = NotificationSeverity::Error;
+			notification.title = "The data was not moved";
+			break;
+		case TorrentEventType::RatioReached:
+			notification.title = "Share ratio reached";
+			break;
+		default:
+			continue;
+		}
+		notify_(std::move(notification));
+	}
+}
+
+void SlintAppController::runToastAction(const std::string &action)
+{
+	if (action.starts_with(openFolderAction))
+		torrents_.openFolderOf(action.substr(openFolderAction.size()));
+}
+
+void SlintAppController::navigate(AppTab tab)
+{
+	window_->global<AppState>().set_active_tab(tab);
+	if (tab == AppTab::Search)
+		window_->global<SearchStore>().set_focus_request(++searchFocusRequest_);
+	saveLayout();
+	detailsRefresh_.invalidate();
+	refresh();
 }
 
 void SlintAppController::autosave()
 {
-	if (!started)
+	if (!started_)
 		return;
-
-	app.torrentManager().requestPersistenceSnapshot();
-	if (preferencesController.isSaving() || uiStateController.hasPending())
-	{
-		window->set_preferences_state_message(slint::SharedString(
-			"Preferences are still being saved; settings autosave deferred."));
+	app_.torrentManager().requestPersistenceSnapshot();
+	// The save in progress writes the same file. The next autosave catches up.
+	if (preferencesController_.isSaving() || uiStateController_.hasPending())
 		return;
-	}
+	app_.searchEngine().saveFavoritesAndHistory(app_.settingsConfigManager());
+	app_.settingsConfigManager().save(Utils::AppPaths::settingsConfigPath().string());
+}
 
-	app.searchEngine().saveFavoritesAndHistory(app.settingsConfigManager());
-	app.settingsConfigManager().save(Utils::AppPaths::settingsConfigPath().string());
+Presentation::UiStateSnapshot SlintAppController::uiStateFrom(const PreferencesSettings &preferences)
+{
+	return {preferences.theme, preferences.ui};
 }
 
 Presentation::UiStateSnapshot SlintAppController::currentUiState() const
 {
-	Presentation::UiStateSnapshot state = uiStateFrom(preferencesController.current());
-	state.theme = static_cast<int>(window->get_selected_theme());
-	state.layout.sidebarWidth = window->get_sidebar_width();
-	state.layout.bottomPanelHeight = window->get_bottom_panel_height();
-	state.layout.sidebarCollapsed = window->get_sidebar_collapsed();
-	state.layout.selectedMainTab = static_cast<int>(window->get_active_tab());
-	state.layout.selectedDetailsTab = selectedDetailsTab_;
+	auto state = uiStateFrom(preferencesController_.current());
+	const auto &shell = window_->global<AppState>();
+	const auto &torrents = window_->global<TorrentStore>();
+	state.theme = static_cast<int>(window_->global<Tokens>().get_theme());
+	state.layout.sidebarWidth = shell.get_sidebar_width();
+	state.layout.bottomPanelHeight = shell.get_details_height();
+	state.layout.sidebarCollapsed = shell.get_sidebar_collapsed();
+	state.layout.detailsCollapsed = shell.get_details_collapsed();
+	state.layout.selectedMainTab = static_cast<int>(shell.get_active_tab());
+	state.layout.selectedDetailsTab = static_cast<int>(window_->global<DetailsStore>().get_tab());
+	state.layout.sortField = static_cast<int>(torrents.get_sort());
+	state.layout.sortAscending = torrents.get_sort_ascending();
 	return state;
+}
+
+void SlintAppController::saveLayout()
+{
+	uiStateController_.request(currentUiState());
 }
 
 void SlintAppController::applyUiState(const Presentation::UiStateSnapshot &state)
 {
-	window->set_selected_theme(static_cast<Theme>(std::clamp(state.theme, 0, 4)));
-	window->set_sidebar_width(state.layout.sidebarWidth);
-	window->set_bottom_panel_height(state.layout.bottomPanelHeight);
-	window->set_sidebar_collapsed(state.layout.sidebarCollapsed);
-	window->set_active_tab(static_cast<AppTab>(std::clamp(state.layout.selectedMainTab, 0, 4)));
-	selectedDetailsTab_ = std::clamp(state.layout.selectedDetailsTab, 0, 4);
-	window->set_selected_details_tab(static_cast<DetailsTab>(selectedDetailsTab_));
+	window_->global<Tokens>().set_theme(enumAt(state.theme, Theme::HighContrast));
+	const auto &shell = window_->global<AppState>();
+	shell.set_sidebar_width(std::clamp(state.layout.sidebarWidth, 120, 600));
+	shell.set_details_height(std::clamp(state.layout.bottomPanelHeight, 120, 600));
+	shell.set_sidebar_collapsed(state.layout.sidebarCollapsed);
+	shell.set_details_collapsed(state.layout.detailsCollapsed);
+	shell.set_active_tab(enumAt(state.layout.selectedMainTab, AppTab::Favorites));
+	window_->global<DetailsStore>().set_tab(enumAt(state.layout.selectedDetailsTab, DetailsTab::Settings));
 }

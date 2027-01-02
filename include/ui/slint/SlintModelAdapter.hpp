@@ -1,18 +1,18 @@
 #pragma once
 
+#include "ModelSync.hpp"
 #include "main-window.h"
 #include "presentation/UiDtos.hpp"
 
 #include <slint.h>
 
 #include <memory>
-#include <unordered_map>
 #include <vector>
 
 class SlintModelAdapter
 {
 public:
-	struct UpdateStats { std::size_t changed = 0; std::size_t inserted = 0; std::size_t removed = 0; };
+	using UpdateStats = SlintUi::ModelChanges;
 	using Model = slint::VectorModel<TorrentRow>;
 
 	SlintModelAdapter();
@@ -21,11 +21,11 @@ public:
 	void update(const std::vector<Presentation::TorrentRowDto> &rows);
 	UpdateStats lastUpdateStats() const { return lastUpdateStats_; }
 
+	static TorrentState toState(const Presentation::TorrentRowDto &row);
+
 private:
 	static TorrentRow toSlintRow(const Presentation::TorrentRowDto &row);
-	static bool equal(const TorrentRow &left, const TorrentRow &right);
 
 	std::shared_ptr<Model> model_;
-	std::vector<TorrentRow> rows_;
 	UpdateStats lastUpdateStats_;
 };

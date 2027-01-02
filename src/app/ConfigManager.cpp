@@ -8,13 +8,17 @@
 #include <cstdlib>
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <system_error>
 #include <type_traits>
 #include <unordered_map>
 
 namespace
 {
+constexpr int maxThemeIndex = 7;
+
 std::string encodeHex(const std::vector<char> &data)
 {
 	static constexpr char digits[] = "0123456789abcdef";
@@ -103,13 +107,136 @@ bool writeJsonAtomically(const std::string &path, const json &data, std::string 
 	return Utils::FileUtils::durableWriteFile(path, data.dump(4) + "\n", errorMessage);
 }
 
+constexpr std::size_t maxBandwidthProfiles = 32;
+constexpr std::size_t maxBandwidthRules = 64;
+constexpr std::size_t maxWatchedFolders = 32;
+
+int boundedInt(const json &source, const char *key, int fallback, int minimum, int maximum)
+{
+	int value = fallback;
+	readField(source, key, value);
+	return std::clamp(value, minimum, maximum);
+}
+
+bool readBool(const json &source, const char *key, bool fallback)
+{
+	const auto field = source.find(key);
+	return field != source.end() && field->is_boolean() ? field->get<bool>() : fallback;
+}
+
+json automationToJson(const BandwidthPlan &plan)
+{
+	json profiles = json::array();
+	for (const auto &profile : plan.profiles)
+		profiles.push_back({{"id", profile.id}, {"name", profile.name},
+			{"download", std::max(profile.downloadLimit, 0)}, {"upload", std::max(profile.uploadLimit, 0)}});
+	json rules = json::array();
+	for (const auto &rule : plan.rules)
+		rules.push_back({{"days", rule.days}, {"start", rule.startMinute}, {"end", rule.endMinute},
+			{"profile", rule.profileId}, {"enabled", rule.enabled}});
+	return {{"schedule_enabled", plan.scheduleEnabled}, {"profiles", std::move(profiles)}, {"rules", std::move(rules)}};
+}
+
+// Entries edited by hand are untrusted. One that cannot be used is left out
+// instead of rejecting the whole file.
+BandwidthPlan bandwidthFromJson(const json &source)
+{
+	BandwidthPlan plan;
+	plan.scheduleEnabled = readBool(source, "schedule_enabled", false);
+	if (const auto profiles = source.find("profiles"); profiles != source.end() && profiles->is_array())
+	{
+		for (const auto &entry : *profiles)
+		{
+			if (!entry.is_object() || plan.profiles.size() >= maxBandwidthProfiles)
+				continue;
+			BandwidthProfile profile;
+			readField(entry, "id", profile.id);
+			readField(entry, "name", profile.name);
+			profile.downloadLimit = boundedInt(entry, "download", 0, 0, std::numeric_limits<int>::max());
+			profile.uploadLimit = boundedInt(entry, "upload", 0, 0, std::numeric_limits<int>::max());
+			const bool duplicate = std::any_of(plan.profiles.begin(), plan.profiles.end(),
+				[&profile](const BandwidthProfile &other) { return other.id == profile.id; });
+			if (!profile.id.empty() && !profile.name.empty() && !duplicate)
+				plan.profiles.push_back(std::move(profile));
+		}
+	}
+	if (const auto rules = source.find("rules"); rules != source.end() && rules->is_array())
+	{
+		for (const auto &entry : *rules)
+		{
+			if (!entry.is_object() || plan.rules.size() >= maxBandwidthRules)
+				continue;
+			BandwidthRule rule;
+			rule.days = static_cast<std::uint8_t>(boundedInt(entry, "days", 0, 0, 0x7f));
+			rule.startMinute = boundedInt(entry, "start", 0, 0, BandwidthRule::minutesPerDay - 1);
+			rule.endMinute = boundedInt(entry, "end", 0, 0, BandwidthRule::minutesPerDay - 1);
+			readField(entry, "profile", rule.profileId);
+			rule.enabled = readBool(entry, "enabled", true);
+			const bool known = std::any_of(plan.profiles.begin(), plan.profiles.end(),
+				[&rule](const BandwidthProfile &profile) { return profile.id == rule.profileId; });
+			if (rule.days != 0 && known)
+				plan.rules.push_back(std::move(rule));
+		}
+	}
+	return plan;
+}
+
+const char *watchedFolderActionName(WatchedFolderAction action)
+{
+	switch (action)
+	{
+	case WatchedFolderAction::Archive: return "archive";
+	case WatchedFolderAction::Delete: return "delete";
+	case WatchedFolderAction::Keep: break;
+	}
+	return "keep";
+}
+
+json watchedFoldersToJson(const std::vector<WatchedFolder> &folders)
+{
+	json result = json::array();
+	for (const auto &folder : folders)
+		result.push_back({{"path", folder.path}, {"download_path", folder.downloadPath},
+			{"action", watchedFolderActionName(folder.action)}, {"archive_path", folder.archivePath},
+			{"enabled", folder.enabled}, {"recursive", folder.recursive}, {"start_paused", folder.startPaused}});
+	return result;
+}
+
+std::vector<WatchedFolder> watchedFoldersFromJson(const json &source)
+{
+	std::vector<WatchedFolder> folders;
+	if (!source.is_array())
+		return folders;
+	for (const auto &entry : source)
+	{
+		if (!entry.is_object() || folders.size() >= maxWatchedFolders)
+			continue;
+		WatchedFolder folder;
+		readField(entry, "path", folder.path);
+		if (folder.path.empty())
+			continue;
+		readField(entry, "download_path", folder.downloadPath);
+		readField(entry, "archive_path", folder.archivePath);
+		std::string action;
+		readField(entry, "action", action);
+		// An unknown action keeps the file, which is the only harmless choice.
+		folder.action = action == "archive" ? WatchedFolderAction::Archive
+			: action == "delete" ? WatchedFolderAction::Delete : WatchedFolderAction::Keep;
+		folder.enabled = readBool(entry, "enabled", true);
+		folder.recursive = readBool(entry, "recursive", false);
+		folder.startPaused = readBool(entry, "start_paused", false);
+		folders.push_back(std::move(folder));
+	}
+	return folders;
+}
+
 void applyPreferencesToJson(json &config, const PreferencesSettings &settings)
 {
 	if (!config.is_object())
 		config = json::object();
 	if (!config.contains("version"))
 		config["version"] = ConfigManager::CURRENT_CONFIG_VERSION;
-	config["theme"] = settings.theme;
+	config["theme"] = std::clamp(settings.theme, 0, maxThemeIndex);
 	if (!config.contains("settings") || !config["settings"].is_object())
 		config["settings"] = json::object();
 	auto &target = config["settings"];
@@ -126,12 +253,28 @@ void applyPreferencesToJson(json &config, const PreferencesSettings &settings)
 	target["proxy"]["host"] = settings.proxyHost;
 	target["proxy"]["port"] = std::clamp(settings.proxyPort, 1, 65535);
 	target["proxy"]["username"] = settings.proxyUsername;
-	config["ui"] = {
-		{"sidebar_width", std::clamp(settings.ui.sidebarWidth, 120, 600)},
-		{"bottom_panel_height", std::clamp(settings.ui.bottomPanelHeight, 120, 1000)},
-		{"sidebar_collapsed", settings.ui.sidebarCollapsed},
-		{"selected_main_tab", std::max(settings.ui.selectedMainTab, 0)},
-		{"selected_details_tab", std::max(settings.ui.selectedDetailsTab, 0)}};
+	target["connection"]["listen_port"] = std::clamp(settings.engine.listenPort, 1, 65535);
+	target["connection"]["max_connections"] = std::clamp(settings.engine.maxConnections, 2, 65535);
+	target["queue"]["max_active_downloads"] = std::clamp(settings.engine.maxActiveDownloads, 1, 1000);
+	target["queue"]["max_active_seeds"] = std::clamp(settings.engine.maxActiveSeeds, 1, 1000);
+	target["queue"]["seed_ratio_percent"] = std::clamp(settings.engine.seedRatioPercent, 0, 1000000);
+	// Left as they are when nothing changed: an entry that cannot be used, such as
+	// a rule edited by hand with a wrong profile, must survive a layout change.
+	if (!target.contains("bandwidth") || bandwidthFromJson(target["bandwidth"]) != settings.bandwidth)
+		target["bandwidth"] = automationToJson(settings.bandwidth);
+	if (!target.contains("watched_folders") || watchedFoldersFromJson(target["watched_folders"]) != settings.watchedFolders)
+		target["watched_folders"] = watchedFoldersToJson(settings.watchedFolders);
+	if (!config.contains("ui") || !config["ui"].is_object())
+		config["ui"] = json::object();
+	auto &ui = config["ui"];
+	ui["sidebar_width"] = std::clamp(settings.ui.sidebarWidth, 120, 600);
+	ui["bottom_panel_height"] = std::clamp(settings.ui.bottomPanelHeight, 120, 1000);
+	ui["sidebar_collapsed"] = settings.ui.sidebarCollapsed;
+	ui["selected_main_tab"] = std::max(settings.ui.selectedMainTab, 0);
+	ui["selected_details_tab"] = std::max(settings.ui.selectedDetailsTab, 0);
+	ui["details_collapsed"] = settings.ui.detailsCollapsed;
+	ui["sort_field"] = std::max(settings.ui.sortField, 0);
+	ui["sort_ascending"] = settings.ui.sortAscending;
 }
 } // namespace
 
@@ -252,14 +395,28 @@ json ConfigManager::createDefaultConfig() const
 				{"host", "127.0.0.1"},
 				{"port", 1080},
 				{"username", ""}
-			}}
+			}},
+			{"connection", {
+				{"listen_port", EngineLimits{}.listenPort},
+				{"max_connections", EngineLimits{}.maxConnections}
+			}},
+			{"queue", {
+				{"max_active_downloads", EngineLimits{}.maxActiveDownloads},
+				{"max_active_seeds", EngineLimits{}.maxActiveSeeds},
+				{"seed_ratio_percent", EngineLimits{}.seedRatioPercent}
+			}},
+			{"bandwidth", automationToJson({})},
+			{"watched_folders", json::array()}
 		}},
 		{"ui", {
 			{"sidebar_width", 240},
 			{"bottom_panel_height", 300},
 			{"sidebar_collapsed", false},
 			{"selected_main_tab", 0},
-			{"selected_details_tab", 0}
+			{"selected_details_tab", 0},
+			{"details_collapsed", false},
+			{"sort_field", 0},
+			{"sort_ascending", true}
 		}}
 	};
 	return defaultConfig;
@@ -280,6 +437,25 @@ Result ConfigManager::load(const std::string &path, bool fullConfig)
 	std::vector<std::filesystem::path> candidates;
 	if (!path.empty())
 	{
+		std::filesystem::path targetPath(path);
+		std::error_code ec;
+		auto parent = targetPath.parent_path();
+		if (parent.empty()) parent = ".";
+		if (std::filesystem::exists(parent, ec))
+		{
+			const std::string baseName = targetPath.filename().string();
+			for (const auto &entry : std::filesystem::directory_iterator(parent, ec))
+			{
+				if (!entry.is_regular_file(ec)) continue;
+				const std::string filename = entry.path().filename().string();
+				if (filename.rfind(baseName + ".tmp", 0) == 0)
+				{
+					std::filesystem::remove(entry.path(), ec);
+					Utils::Logger::info("config", "Removed orphaned temporary write candidate: " + entry.path().string());
+				}
+			}
+		}
+
 		candidates.emplace_back(path);
 		candidates.emplace_back(std::filesystem::path(path).string() + ".bak");
 	}
@@ -402,7 +578,7 @@ PreferencesSettings ConfigManager::getPreferencesSettings() const
 	settings.downloadSpeedLimit = std::max(speed.value("download", 0), 0);
 	settings.uploadSpeedLimit = std::max(speed.value("upload", 0), 0);
 	if (config.contains("theme") && config["theme"].is_number_integer())
-		settings.theme = config["theme"].get<int>();
+		settings.theme = std::clamp(config["theme"].get<int>(), 0, maxThemeIndex);
 	settings.downloadPath = root.value("download_path", "~/Downloads");
 	settings.enableDht = root.value("enable_dht", true);
 	settings.enableUpnp = root.value("enable_upnp", true);
@@ -420,6 +596,21 @@ PreferencesSettings ConfigManager::getPreferencesSettings() const
 	settings.ui.sidebarCollapsed = ui.value("sidebar_collapsed", false);
 	settings.ui.selectedMainTab = std::max(ui.value("selected_main_tab", 0), 0);
 	settings.ui.selectedDetailsTab = std::max(ui.value("selected_details_tab", 0), 0);
+	settings.ui.detailsCollapsed = readBool(ui, "details_collapsed", false);
+	settings.ui.sortField = boundedInt(ui, "sort_field", 0, 0, 100);
+	settings.ui.sortAscending = readBool(ui, "sort_ascending", true);
+	const json &connection = root.contains("connection") && root["connection"].is_object() ? root["connection"] : empty;
+	const json &queue = root.contains("queue") && root["queue"].is_object() ? root["queue"] : empty;
+	const EngineLimits defaults;
+	settings.engine.listenPort = boundedInt(connection, "listen_port", defaults.listenPort, 1, 65535);
+	settings.engine.maxConnections = boundedInt(connection, "max_connections", defaults.maxConnections, 2, 65535);
+	settings.engine.maxActiveDownloads = boundedInt(queue, "max_active_downloads", defaults.maxActiveDownloads, 1, 1000);
+	settings.engine.maxActiveSeeds = boundedInt(queue, "max_active_seeds", defaults.maxActiveSeeds, 1, 1000);
+	settings.engine.seedRatioPercent = boundedInt(queue, "seed_ratio_percent", defaults.seedRatioPercent, 0, 1000000);
+	if (root.contains("bandwidth") && root["bandwidth"].is_object())
+		settings.bandwidth = bandwidthFromJson(root["bandwidth"]);
+	if (root.contains("watched_folders"))
+		settings.watchedFolders = watchedFoldersFromJson(root["watched_folders"]);
 	return settings;
 }
 
@@ -441,11 +632,11 @@ Result ConfigManager::commitPreferences(const PreferencesSettings &settings)
 	return Result::Success();
 }
 
-void ConfigManager::saveTorrents(std::vector<PersistedTorrent> torrents)
+SaveHandle ConfigManager::saveTorrents(std::vector<PersistedTorrent> torrents)
 {
 	// Resume data embeds the torrent metadata and can be large: the save worker
 	// encodes it, so that the calling UI thread never waits.
-	enqueue({Utils::AppPaths::torrentsConfigPath().string(), {}, nullptr, std::move(torrents)});
+	return enqueue({Utils::AppPaths::torrentsConfigPath().string(), {}, nullptr, std::move(torrents)});
 }
 
 Result ConfigManager::writeTorrentList(const std::string &path, const std::vector<PersistedTorrent> &torrents)
@@ -1003,6 +1194,10 @@ void ConfigManager::migrateConfigUnlocked(int fromVersion, int toVersion)
 			config["ui"] = json::object();
 		config["version"] = 2;
 	}
+
+	// Version 3 only adds sections, which ensureDefaultConfigUnlocked() fills.
+	if (fromVersion <= 2 && toVersion >= 3)
+		config["version"] = 3;
 }
 
 void ConfigManager::saveFavoritesAndHistory(const std::vector<TorrentSearchResult> &favorites, const std::vector<std::string> &searchHistory)
@@ -1103,7 +1298,7 @@ void ConfigManager::loadFavoritesAndHistory(std::vector<TorrentSearchResult> &fa
 void ConfigManager::setTheme(int themeIndex)
 {
 	std::lock_guard<std::mutex> lock(configMutex);
-	config["theme"] = themeIndex;
+	config["theme"] = std::clamp(themeIndex, 0, maxThemeIndex);
 }
 
 int ConfigManager::getTheme() const
@@ -1125,11 +1320,17 @@ int ConfigManager::getTheme() const
 				return 3;
 			if (themeStr == "cyberpunk")
 				return 4;
+			if (themeStr == "system")
+				return 5;
+			if (themeStr == "light")
+				return 6;
+			if (themeStr == "high-contrast" || themeStr == "high_contrast")
+				return 7;
 			return 0; // Default to dark if unknown
 		}
-		else if (config["theme"].is_number())
+		else if (config["theme"].is_number_integer())
 		{
-			return config["theme"];
+			return std::clamp(config["theme"].get<int>(), 0, maxThemeIndex);
 		}
 	}
 	return 0; // Default to Dark theme

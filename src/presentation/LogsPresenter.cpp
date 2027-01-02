@@ -3,7 +3,9 @@
 #include "TorrentManager.hpp"
 #include "presentation/UiFormatters.hpp"
 
-#include <sstream>
+#include <algorithm>
+#include <cctype>
+#include <utility>
 
 namespace
 {
@@ -12,15 +14,22 @@ const char *levelName(Utils::LogLevel level)
 	switch (level)
 	{
 	case Utils::LogLevel::Debug:
-		return "DEBUG";
+		return "Debug";
 	case Utils::LogLevel::Info:
-		return "INFO";
+		return "Info";
 	case Utils::LogLevel::Warning:
-		return "WARN";
+		return "Warning";
 	case Utils::LogLevel::Error:
-		return "ERROR";
+		return "Error";
 	}
-	return "INFO";
+	return "Info";
+}
+
+bool containsText(const std::string &text, const std::string &filter)
+{
+	return std::search(text.begin(), text.end(), filter.begin(), filter.end(), [](unsigned char left, unsigned char right) {
+		return std::tolower(left) == std::tolower(right);
+	}) != text.end() || filter.empty();
 }
 
 int severity(Utils::LogLevel level)
@@ -36,13 +45,20 @@ LogsPresenter::LogsPresenter(TorrentManager &torrentManager)
 {
 }
 
-void LogsPresenter::update()
+std::vector<TorrentEvent> LogsPresenter::update()
 {
-	for (const auto &event : torrentManager.drainEvents())
+	auto events = torrentManager.drainEvents();
+	for (const auto &event : events)
 	{
 		if (!event.message.empty())
 			addLogEntry(event.category, event.message, event.severity);
 	}
+	return events;
+}
+
+void LogsPresenter::setTextFilter(std::string filter)
+{
+	textFilter_ = std::move(filter);
 }
 
 void LogsPresenter::clear()
@@ -82,7 +98,7 @@ std::vector<LogRowDto> LogsPresenter::buildRows() const
 	for (std::size_t index = first; index < diagnostics.size(); ++index)
 	{
 		const auto &record = diagnostics[index];
-		if (!levelEnabled(record.level))
+		if (!levelEnabled(record.level) || !(containsText(record.message, textFilter_) || containsText(record.category, textFilter_)))
 			continue;
 		rows.push_back({
 			UiFormatters::formatTimestamp(record.timestamp),

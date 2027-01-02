@@ -1,57 +1,394 @@
-import { ListView, VerticalBox } from "std-widgets.slint";
-import { ThemeTokens } from "../theme.slint";
-import { TorrentRow } from "../torrent-types.slint";
-import { TorrentSort, UiTorrentCommand } from "../enums.slint";
-import { TorrentTableHeader } from "torrent-table-header.slint";
-import { TorrentTableRow } from "torrent-row.slint";
-import { TorrentTableGeometry } from "torrent-table-geometry.slint";
+import { ListView } from "std-widgets.slint";
+import { TorrentCategory, TorrentSort, TorrentState, UiTorrentCommand, DialogKind } from "../enums.slint";
+import { TorrentRow } from "../types.slint";
+import { Tokens } from "../theme.slint";
+import { TorrentStore } from "../state/torrents.slint";
+import { DialogStore } from "../state/dialogs.slint";
+import { Icon, Icons } from "icon.slint";
+import { KeyActivation } from "buttons.slint";
+import { EmptyState, ProgressBar } from "common.slint";
+
+// The icon and the color of a state always come together.
+export global StateLook {
+    public pure function glyph(state: TorrentState) -> string {
+        state == TorrentState.downloading ? Icons.download
+            : state == TorrentState.seeding ? Icons.upload
+            : state == TorrentState.completed ? Icons.check
+            : state == TorrentState.paused ? Icons.pause
+            : state == TorrentState.queued ? Icons.clock
+            : state == TorrentState.checking ? Icons.refresh
+            : Icons.warning
+    }
+    public pure function ink(state: TorrentState) -> color {
+        state == TorrentState.downloading ? Tokens.colors.download
+            : state == TorrentState.seeding || state == TorrentState.completed ? Tokens.colors.upload
+            : state == TorrentState.failed ? Tokens.colors.error
+            : Tokens.colors.muted
+    }
+}
+
+// Column widths shared by the header and the rows. The less useful columns
+// leave first when the table gets narrow.
+global Columns {
+    in-out property <length> table-width: 1000px;
+    out property <length> state: 44px;
+    out property <length> size: root.table-width >= 560px ? 84px : 0px;
+    out property <length> progress: root.table-width >= 480px ? 150px : 64px;
+    out property <length> download: 88px;
+    out property <length> upload: root.table-width >= 640px ? 88px : 0px;
+    out property <length> eta: root.table-width >= 740px ? 84px : 0px;
+    out property <length> ratio: root.table-width >= 820px ? 60px : 0px;
+    out property <length> menu: 44px;
+}
+
+component HeaderCell inherits Rectangle {
+    in property <string> text;
+    in property <TorrentSort> field;
+    in property <bool> trailing: false;
+    property <bool> active: TorrentStore.sort == root.field;
+
+    visible: root.width > 0px;
+    accessible-role: button;
+    accessible-label: "Sort by " + root.text;
+    accessible-action-default => { TorrentStore.sort-by(root.field); }
+
+    HorizontalLayout {
+        alignment: root.trailing ? end : start;
+        padding-right: root.trailing ? 12px : 0px;
+        spacing: 3px;
+        Text {
+            text: root.text;
+            color: root.active || touch.has-hover ? Tokens.colors.foreground : Tokens.colors.muted;
+            font-size: Tokens.font-secondary;
+            font-weight: root.active ? 600 : 400;
+            vertical-alignment: center;
+        }
+        if (root.active): VerticalLayout {
+            alignment: center;
+            Icon {
+                glyph: TorrentStore.sort-ascending ? Icons.sort-up : Icons.sort-down;
+                size: 11px;
+                ink: Tokens.colors.foreground;
+            }
+        }
+    }
+
+    touch := TouchArea { clicked => { TorrentStore.sort-by(root.field); } }
+    KeyActivation { activated => { TorrentStore.sort-by(root.field); } }
+}
+
+component Cell inherits Text {
+    color: Tokens.colors.foreground;
+    font-size: Tokens.font-secondary;
+    horizontal-alignment: right;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+component RowView inherits Rectangle {
+    in property <TorrentRow> torrent;
+    callback context(length, length);
+    // The area of the row keeps the press, so the list has to take the focus itself.
+    callback pressed();
+
+    height: Tokens.row-height;
+    background: root.torrent.selected ? Tokens.colors.selection
+        : touch.has-hover ? Tokens.colors.hover : transparent;
+
+    accessible-role: list-item;
+    accessible-label: root.torrent.name + ", " + root.torrent.state-label + ", " + root.torrent.progress-label;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.torrent.selected;
+    accessible-action-default => { TorrentStore.select(root.torrent.id, false, false); }
+
+    touch := TouchArea {
+        double-clicked => { TorrentStore.open-folder(); }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                root.pressed();
+                if (event.button == PointerEventButton.left) {
+                    TorrentStore.select(root.torrent.id, event.modifiers.control || event.modifiers.meta, event.modifiers.shift);
+                } else if (event.button == PointerEventButton.right) {
+                    // Keeps a multiple selection when it is the target.
+                    if (!root.torrent.selected) {
+                        TorrentStore.select(root.torrent.id, false, false);
+                    }
+                    root.context(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        Rectangle {
+            width: Columns.state;
+            quick := TouchArea {
+                // A direct way to pause or resume without the menu.
+                accessible-role: button;
+                accessible-label: (root.torrent.paused ? "Resume " : "Pause ") + root.torrent.name;
+                accessible-action-default => { self.clicked(); }
+                clicked => { TorrentStore.toggle-paused(root.torrent.id); }
+            }
+            Icon {
+                glyph: quick.has-hover ? (root.torrent.paused ? Icons.play : Icons.pause) : StateLook.glyph(root.torrent.state);
+                ink: quick.has-hover ? Tokens.colors.foreground : StateLook.ink(root.torrent.state);
+            }
+            Tooltip { text: @markdown("\{root.torrent.paused ? "Resume" : "Pause"}"); }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            alignment: center;
+            spacing: 1px;
+            padding-right: 12px;
+            Text {
+                text: root.torrent.name;
+                color: Tokens.colors.foreground;
+                font-size: Tokens.font-base;
+                font-weight: 500;
+                overflow: elide;
+            }
+            Text {
+                text: root.torrent.state-label;
+                color: root.torrent.state == TorrentState.failed ? Tokens.colors.error : Tokens.colors.muted;
+                font-size: Tokens.font-small;
+                overflow: elide;
+            }
+        }
+        if (Columns.size > 0px): Cell {
+            width: Columns.size;
+            text: root.torrent.size-label;
+        }
+        if (Columns.progress > 100px): HorizontalLayout {
+            width: Columns.progress;
+            padding-left: 20px;
+            spacing: 8px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                ProgressBar { value: root.torrent.progress; ink: StateLook.ink(root.torrent.state); label: root.torrent.name; }
+            }
+            Cell { width: 40px; text: root.torrent.progress-label; }
+        }
+        if (Columns.progress <= 100px): Cell { width: Columns.progress; text: root.torrent.progress-label; }
+        Cell {
+            width: Columns.download;
+            text: root.torrent.download-rate-label == "" ? "–" : root.torrent.download-rate-label;
+            color: root.torrent.download-rate-label == "" ? Tokens.colors.muted : Tokens.colors.download;
+        }
+        if (Columns.upload > 0px): Cell {
+            width: Columns.upload;
+            text: root.torrent.upload-rate-label == "" ? "–" : root.torrent.upload-rate-label;
+            color: root.torrent.upload-rate-label == "" ? Tokens.colors.muted : Tokens.colors.upload;
+        }
+        if (Columns.eta > 0px): Cell {
+            width: Columns.eta;
+            text: root.torrent.eta-label == "" ? "–" : root.torrent.eta-label;
+            color: root.torrent.eta-label == "" ? Tokens.colors.muted : Tokens.colors.foreground;
+        }
+        if (Columns.ratio > 0px): Cell {
+            width: Columns.ratio;
+            text: root.torrent.ratio-label;
+        }
+        Rectangle {
+            width: Columns.menu;
+            if (touch.has-hover || more.has-hover || root.torrent.selected): more-icon := Icon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                glyph: Icons.more;
+                ink: more.has-hover ? Tokens.colors.foreground : Tokens.colors.muted;
+            }
+            more := TouchArea {
+                accessible-role: button;
+                accessible-label: "Actions for " + root.torrent.name;
+                accessible-action-default => { self.clicked(); }
+                clicked => {
+                    if (!root.torrent.selected) {
+                        TorrentStore.select(root.torrent.id, false, false);
+                    }
+                    root.context(self.absolute-position.x + self.width, self.absolute-position.y + self.height - 6px);
+                }
+            }
+        }
+    }
+}
 
 export component TorrentTable inherits Rectangle {
-	in property <[TorrentRow]> rows: [];
-	in property <string> selected-id;
-	in property <string> empty-message: "No torrents yet";
-	in property <length> available-width: root.width;
-	callback select(string);
-	callback sort(TorrentSort);
-	callback execute(string, UiTorrentCommand);
-	callback remove(string);
-	callback copy-magnet(string);
-	private property <bool> compact: root.available-width < 1050px;
-	private property <bool> narrow: root.available-width < 720px;
-	private property <length> progress-width: root.narrow ? 130px : TorrentTableGeometry.progress-width;
-	private property <length> status-width: root.narrow ? 110px : TorrentTableGeometry.status-width;
-	background: ThemeTokens.background;
-	min-width: 0px;
-	preferred-width: 0px;
-	focus-scope := FocusScope {
-		key-pressed(event) => {
-			if (event.text == "\n" && root.selected-id != "") {
-				root.execute(root.selected-id, UiTorrentCommand.pause);
-				return accept;
-			}
-			return reject;
-		}
-		VerticalBox {
-			spacing: 2px;
-			TorrentTableHeader { compact: root.compact; narrow: root.narrow; progress-width: root.progress-width; status-width: root.status-width; sort(value) => { root.sort(value); } }
-			ListView {
-				accessible-role: list;
-				accessible-label: "Torrent list";
-				accessible-item-count: root.rows.length;
-				for torrent in root.rows: TorrentTableRow {
-					torrent: torrent;
-					selected: torrent.id == root.selected-id;
-					compact: root.compact;
-					narrow: root.narrow;
-					progress-width: root.progress-width;
-					status-width: root.status-width;
-					select(id) => { focus-scope.focus(); root.select(id); }
-					execute(id, command) => { root.execute(id, command); }
-					remove(id) => { root.remove(id); }
-					copy-magnet(id) => { root.copy-magnet(id); }
-				}
-			}
-			if (root.rows.length == 0): Text { text: root.empty-message; color: ThemeTokens.muted-foreground; horizontal-alignment: center; }
-		}
-	}
+    property <bool> filtered: TorrentStore.filter != "" || TorrentStore.category != TorrentCategory.all;
+
+    // The outline of the list only helps someone who uses the keyboard.
+    property <bool> keyboard-used: false;
+
+    public function focus-rows() {
+        scope.focus();
+    }
+
+    vertical-stretch: 1;
+    horizontal-stretch: 1;
+    forward-focus: scope;
+    changed width => { Columns.table-width = root.width; }
+    init => { Columns.table-width = root.width; }
+
+    scope := FocusScope {
+        focus-gained(reason) => { root.keyboard-used = reason == FocusReason.tab-navigation; }
+        key-pressed(event) => {
+            root.keyboard-used = true;
+            if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                TorrentStore.move-selection(event.text == Key.UpArrow ? -1 : 1, event.modifiers.shift);
+                return accept;
+            }
+            if (event.text == Key.PageUp || event.text == Key.PageDown) {
+                TorrentStore.move-selection((event.text == Key.PageUp ? -1 : 1)
+                    * max(1, floor(list.visible-height / Tokens.row-height) - 1), event.modifiers.shift);
+                return accept;
+            }
+            if (event.text == Key.Home || event.text == Key.End) {
+                TorrentStore.move-selection(event.text == Key.Home ? -TorrentStore.rows.length : TorrentStore.rows.length,
+                    event.modifiers.shift);
+                return accept;
+            }
+            if (event.modifiers.control && event.text == "a") {
+                TorrentStore.select-all();
+                return accept;
+            }
+            if (event.modifiers.control && event.text == "v") {
+                DialogStore.paste-on-open = true;
+                DialogStore.show(DialogKind.add-torrent);
+                return accept;
+            }
+            if (TorrentStore.selected-count > 0) {
+                if (event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift)) {
+                    // Under the row reached with the keyboard, when it is in view.
+                    menu.show({
+                        x: Columns.state,
+                        y: list.absolute-position.y - menu.absolute-position.y
+                            + clamp((max(0, TorrentStore.reveal-row) + 1) * Tokens.row-height + list.viewport-y, 0px, list.visible-height),
+                    });
+                    return accept;
+                }
+                if (event.modifiers.control && event.text == "c") {
+                    TorrentStore.copy-magnet();
+                    return accept;
+                }
+                if (event.text == " ") {
+                    TorrentStore.toggle-selection();
+                    return accept;
+                }
+                if (event.text == Key.Delete || event.text == Key.Backspace) {
+                    TorrentStore.remove();
+                    return accept;
+                }
+                if (event.text == Key.Return) {
+                    TorrentStore.open-folder();
+                    return accept;
+                }
+                if (event.text == Key.Escape) {
+                    TorrentStore.clear-selection();
+                    return accept;
+                }
+            }
+            return reject;
+        }
+
+        VerticalLayout {
+            HorizontalLayout {
+                height: 30px;
+                vertical-stretch: 0;
+                Rectangle { width: Columns.state; }
+                HeaderCell { horizontal-stretch: 1; min-width: 0px; text: "Name"; field: TorrentSort.name; }
+                if (Columns.size > 0px): HeaderCell { width: Columns.size + 12px; text: "Size"; field: TorrentSort.size; trailing: true; }
+                HeaderCell {
+                    width: Columns.progress - (Columns.progress > 100px ? 12px : 0px);
+                    text: "Progress";
+                    field: TorrentSort.progress;
+                    trailing: Columns.progress <= 100px;
+                }
+                if (Columns.download > 0px): HeaderCell { width: Columns.download + 12px; text: "Download"; field: TorrentSort.download-rate; trailing: true; }
+                if (Columns.upload > 0px): HeaderCell { width: Columns.upload; text: "Upload"; field: TorrentSort.upload-rate; trailing: true; }
+                if (Columns.eta > 0px): HeaderCell { width: Columns.eta; text: "Time left"; field: TorrentSort.eta; trailing: true; }
+                if (Columns.ratio > 0px): HeaderCell { width: Columns.ratio; text: "Ratio"; field: TorrentSort.ratio; trailing: true; }
+                Rectangle { width: Columns.menu - 12px; }
+            }
+            Rectangle { height: 1px; background: Tokens.colors.border; }
+            Rectangle {
+                list := ListView {
+                    accessible-role: AccessibleRole.list;
+                    accessible-label: "Torrents";
+                    for row in TorrentStore.rows: RowView {
+                        torrent: row;
+                        pressed => {
+                            scope.focus();
+                            root.keyboard-used = false;
+                        }
+                        context(x, y) => {
+                            menu.show({ x: x - menu.absolute-position.x, y: y - menu.absolute-position.y });
+                        }
+                    }
+                }
+                if (scope.has-focus && root.keyboard-used): Rectangle {
+                    border-width: 2px;
+                    border-color: Tokens.colors.accent;
+                }
+                if (TorrentStore.rows.length == 0 && TorrentStore.loading): EmptyState {
+                    glyph: Icons.clock;
+                    title: "Loading your torrents";
+                }
+                if (TorrentStore.rows.length == 0 && !TorrentStore.loading && root.filtered): EmptyState {
+                    glyph: Icons.search;
+                    title: "No torrent matches";
+                    text: "Nothing fits the current filter.";
+                    action: "Show every torrent";
+                    triggered => { TorrentStore.clear-filters(); }
+                }
+                if (TorrentStore.rows.length == 0 && !TorrentStore.loading && !root.filtered): EmptyState {
+                    glyph: Icons.download;
+                    title: "Add your first torrent";
+                    text: "Use a .torrent file or a magnet link, or paste a link here.";
+                    action: "Add torrent";
+                    action-glyph: Icons.plus;
+                    triggered => { DialogStore.show(DialogKind.add-torrent); }
+                }
+            }
+        }
+    }
+
+    property <int> reveal-request: TorrentStore.reveal-request;
+    changed reveal-request => {
+        if (TorrentStore.reveal-row >= 0) {
+            root.reveal(TorrentStore.reveal-row * Tokens.row-height);
+        }
+    }
+
+    function reveal(top: length) {
+        if (top < -list.viewport-y) {
+            list.viewport-y = -top;
+        } else if (top + Tokens.row-height > list.visible-height - list.viewport-y) {
+            list.viewport-y = list.visible-height - top - Tokens.row-height;
+        }
+    }
+
+    menu := ContextMenuArea {
+        enabled: false;
+        Menu {
+            MenuItem { title: "Resume"; activated => { TorrentStore.run(UiTorrentCommand.resume); } }
+            MenuItem { title: "Pause"; activated => { TorrentStore.run(UiTorrentCommand.pause); } }
+            MenuItem { title: "Start now, ahead of the queue"; activated => { TorrentStore.run(UiTorrentCommand.force-start); } }
+            MenuSeparator { }
+            MenuItem { title: "Open folder"; activated => { TorrentStore.open-folder(); } }
+            MenuItem { title: "Play largest video"; activated => { TorrentStore.preview(); } }
+            MenuItem { title: "Copy magnet link"; activated => { TorrentStore.copy-magnet(); } }
+            MenuSeparator { }
+            MenuItem { title: "Move up in the queue"; activated => { TorrentStore.run(UiTorrentCommand.queue-up); } }
+            MenuItem { title: "Move down in the queue"; activated => { TorrentStore.run(UiTorrentCommand.queue-down); } }
+            MenuItem { title: "Ask trackers for peers"; activated => { TorrentStore.run(UiTorrentCommand.force-reannounce); } }
+            MenuItem { title: "Check files again"; activated => { TorrentStore.run(UiTorrentCommand.force-recheck); } }
+            MenuItem {
+                title: "Move data…";
+                enabled: TorrentStore.selected-count == 1;
+                activated => { TorrentStore.move-data(); }
+            }
+            MenuSeparator { }
+            MenuItem { title: "Remove…"; activated => { TorrentStore.remove(); } }
+        }
+    }
 }

@@ -11,7 +11,9 @@
 #include <type_traits>
 #include <unordered_set>
 #include <libtorrent/alert_types.hpp>
+#include <libtorrent/announce_entry.hpp>
 #include <libtorrent/read_resume_data.hpp>
+#include <libtorrent/session_stats.hpp>
 #include <libtorrent/write_resume_data.hpp>
 
 namespace
@@ -26,6 +28,21 @@ std::string hashForLog(const lt::info_hash_t &hash)
 {
 	const auto id = Utils::TorrentIdentity::id(hash);
 	return id.empty() ? "unknown" : id;
+}
+
+std::optional<lt::info_hash_t> hashFromAlertHandle(const lt::torrent_handle &handle)
+{
+	if (!handle.is_valid())
+		return std::nullopt;
+
+	try
+	{
+		return handle.info_hashes();
+	}
+	catch (const std::exception &)
+	{
+		return std::nullopt;
+	}
 }
 
 Result validateAddPaths(std::string &savePath, const std::string *torrentPath = nullptr)
@@ -117,9 +134,10 @@ constexpr std::size_t maxQueuedEvents = 1000;
 lt::settings_pack initialSettings(TorrentManager::NetworkStart networkStart)
 {
 	lt::settings_pack settings;
-	// Status alerts carry completion and metadata events, which the default
-	// error-only mask never delivers.
-	settings.set_int(lt::settings_pack::alert_mask, lt::alert_category::error | lt::alert_category::status);
+	// Status alerts carry completion and metadata events and storage alerts the
+	// outcome of a move, which the default error-only mask never delivers.
+	settings.set_int(lt::settings_pack::alert_mask,
+		lt::alert_category::error | lt::alert_category::status | lt::alert_category::storage);
 	if (networkStart == TorrentManager::NetworkStart::Deferred)
 	{
 		settings.set_str(lt::settings_pack::listen_interfaces, "");
@@ -129,6 +147,95 @@ lt::settings_pack initialSettings(TorrentManager::NetworkStart networkStart)
 		settings.set_bool(lt::settings_pack::enable_natpmp, false);
 	}
 	return settings;
+}
+
+std::string listenInterfaces(int port)
+{
+	const std::string suffix = ":" + std::to_string(port);
+	return "0.0.0.0" + suffix + ",[::]" + suffix;
+}
+
+void applyAddOptions(lt::add_torrent_params &params, const TorrentAddOptions &options)
+{
+	params.flags |= lt::torrent_flags::duplicate_is_error;
+	if (options.startPaused)
+	{
+		// The queue would start an auto-managed torrent by itself.
+		params.flags |= lt::torrent_flags::paused;
+		params.flags &= ~lt::torrent_flags::auto_managed;
+	}
+	if (options.sequential)
+		params.flags |= lt::torrent_flags::sequential_download;
+}
+
+int priorityValue(lt::download_priority_t priority)
+{
+	return static_cast<int>(static_cast<lt::download_priority_t::underlying_type>(priority));
+}
+
+// Averages the pieces into a fixed number of cells, so that the cost of showing
+// them does not depend on the torrent.
+std::vector<std::uint8_t> buildPieceMap(const lt::typed_bitfield<lt::piece_index_t> &pieces)
+{
+	constexpr int maxCells = 512;
+	const int pieceCount = pieces.size();
+	const int cells = std::min(pieceCount, maxCells);
+	std::vector<std::uint8_t> map;
+	map.reserve(static_cast<std::size_t>(cells));
+	for (int cell = 0; cell < cells; ++cell)
+	{
+		const int first = static_cast<int>(static_cast<std::int64_t>(cell) * pieceCount / cells);
+		const int last = static_cast<int>(static_cast<std::int64_t>(cell + 1) * pieceCount / cells);
+		int completed = 0;
+		for (int piece = first; piece < last; ++piece)
+			completed += pieces.get_bit(lt::piece_index_t(piece)) ? 1 : 0;
+		map.push_back(static_cast<std::uint8_t>(completed * 255 / (last - first)));
+	}
+	return map;
+}
+
+// A tracker is contacted once per network interface and protocol version. Any
+// working contact makes it work; otherwise the last error explains the failure.
+TorrentTrackerSnapshot describeTracker(const lt::announce_entry &entry)
+{
+	TorrentTrackerSnapshot tracker;
+	tracker.url = entry.url;
+	tracker.verified = entry.verified;
+	tracker.tier = entry.tier;
+	bool updating = false;
+	bool working = false;
+	std::string error;
+	const auto now = lt::clock_type::now();
+	for (const auto &endpoint : entry.endpoints)
+	{
+		if (!endpoint.enabled)
+			continue;
+		for (const auto version : {lt::protocol_version::V1, lt::protocol_version::V2})
+		{
+			const auto &contact = endpoint.info_hashes[version];
+			updating = updating || contact.updating;
+			if (contact.fails > 0)
+			{
+				error = contact.last_error ? contact.last_error.message() : contact.message;
+				continue;
+			}
+			if (!contact.start_sent)
+				continue;
+			working = true;
+			if (!contact.message.empty())
+				tracker.message = contact.message;
+			tracker.seeds = std::max(tracker.seeds, contact.scrape_complete);
+			tracker.peers = std::max(tracker.peers, contact.scrape_incomplete);
+			const auto wait = std::chrono::duration_cast<std::chrono::seconds>(contact.next_announce - now).count();
+			if (wait > 0)
+				tracker.nextAnnounceSeconds = wait;
+		}
+	}
+	tracker.state = working ? TorrentTrackerState::Working : updating ? TorrentTrackerState::Updating
+		: !error.empty() ? TorrentTrackerState::Failed : TorrentTrackerState::NotContacted;
+	if (tracker.state == TorrentTrackerState::Failed)
+		tracker.message = error;
+	return tracker;
 }
 
 // An event without a message is not worth reporting.
@@ -143,62 +250,67 @@ TorrentEvent makeTorrentEvent(lt::alert *alert)
 		event.category = "tracker";
 		event.message = std::string("Tracker error for '") + trackerError->torrent_name() + "': " + trackerError->error_message();
 		event.severity = Utils::LogLevel::Error;
-		event.hash = trackerError->handle.info_hashes();
+		event.hash = hashFromAlertHandle(trackerError->handle);
 	}
 	else if (auto *trackerWarning = lt::alert_cast<lt::tracker_warning_alert>(alert))
 	{
 		event.category = "tracker";
 		event.message = std::string("Tracker warning for '") + trackerWarning->torrent_name() + "': " + trackerWarning->warning_message();
 		event.severity = Utils::LogLevel::Warning;
-		event.hash = trackerWarning->handle.info_hashes();
+		event.hash = hashFromAlertHandle(trackerWarning->handle);
 	}
 	else if (auto *fileError = lt::alert_cast<lt::file_error_alert>(alert))
 	{
 		event.category = "storage";
 		event.message = std::string("File error for '") + fileError->torrent_name() + "': " + fileError->error.message();
 		event.severity = Utils::LogLevel::Error;
-		event.hash = fileError->handle.info_hashes();
+		event.hash = hashFromAlertHandle(fileError->handle);
 	}
 	else if (auto *movedFailed = lt::alert_cast<lt::storage_moved_failed_alert>(alert))
 	{
+		event.type = TorrentEventType::StorageMoveFailed;
 		event.category = "storage";
 		event.message = std::string("Storage move failed for '") + movedFailed->torrent_name() + "': " + movedFailed->error.message();
 		event.severity = Utils::LogLevel::Error;
-		event.hash = movedFailed->handle.info_hashes();
+		event.hash = hashFromAlertHandle(movedFailed->handle);
 	}
-	else if (lt::alert_cast<lt::session_stats_alert>(alert))
+	else if (auto *moved = lt::alert_cast<lt::storage_moved_alert>(alert))
 	{
-		event.category = "torrent";
-		event.message = "Session stats updated";
-		event.severity = Utils::LogLevel::Debug;
+		event.type = TorrentEventType::StorageMoved;
+		event.category = "storage";
+		event.message = std::string("Storage moved for '") + moved->torrent_name() + "'";
+		event.severity = Utils::LogLevel::Info;
+		event.hash = hashFromAlertHandle(moved->handle);
 	}
 	else if (auto *added = lt::alert_cast<lt::add_torrent_alert>(alert))
 	{
 		event.category = "torrent";
-		event.message = added->error ? std::string("Failed to add torrent: ") + added->error.message() : std::string("Torrent added: ") + added->torrent_name();
+		event.message = added->error
+			? std::string("Failed to add torrent: ") + added->error.message()
+			: std::string("Torrent added: ") + added->torrent_name();
 		event.severity = added->error ? Utils::LogLevel::Error : Utils::LogLevel::Info;
-		event.hash = added->handle.info_hashes();
+		event.hash = hashFromAlertHandle(added->handle);
 	}
 	else if (auto *finished = lt::alert_cast<lt::torrent_finished_alert>(alert))
 	{
 		event.category = "torrent";
 		event.message = std::string("Torrent finished: ") + finished->torrent_name();
 		event.severity = Utils::LogLevel::Info;
-		event.hash = finished->handle.info_hashes();
+		event.hash = hashFromAlertHandle(finished->handle);
 	}
 	else if (auto *metadata = lt::alert_cast<lt::metadata_received_alert>(alert))
 	{
 		event.category = "torrent";
 		event.message = std::string("Metadata received for: ") + metadata->torrent_name();
 		event.severity = Utils::LogLevel::Info;
-		event.hash = metadata->handle.info_hashes();
+		event.hash = hashFromAlertHandle(metadata->handle);
 	}
 	else if (auto *peerError = lt::alert_cast<lt::peer_error_alert>(alert))
 	{
 		event.category = "peer";
 		event.message = std::string("Peer error for '") + peerError->torrent_name() + "': " + peerError->error.message();
 		event.severity = Utils::LogLevel::Warning;
-		event.hash = peerError->handle.info_hashes();
+		event.hash = hashFromAlertHandle(peerError->handle);
 	}
 	else if (lt::alert_cast<lt::dht_bootstrap_alert>(alert))
 	{
@@ -216,7 +328,35 @@ TorrentEvent makeTorrentEvent(lt::alert *alert)
 }
 }
 
-Result TorrentManager::addTorrent(const std::string &torrentPath, const std::string &savePath)
+Result TorrentManager::inspectTorrentFile(const std::string &torrentPath, TorrentFileSummary &summary)
+{
+	try
+	{
+		const lt::torrent_info info(torrentPath);
+		summary.name = info.name();
+		summary.totalSize = info.total_size();
+		summary.fileCount = info.num_files();
+		return Result::Success();
+	}
+	catch (const std::exception &e)
+	{
+		return Result::Failure("This file is not a readable torrent: " + std::string(e.what()), ResultCode::InvalidInput);
+	}
+}
+
+Result TorrentManager::findHandle(const lt::info_hash_t &hash, lt::torrent_handle &handle) const
+{
+	std::lock_guard<std::mutex> lock(stateMutex);
+	const auto it = torrents.find(hash);
+	if (it == torrents.end())
+		return Result::Failure("Torrent not found", ResultCode::NotFound);
+	if (!it->second.is_valid())
+		return Result::Failure("Torrent handle is invalid", ResultCode::Unavailable);
+	handle = it->second;
+	return Result::Success();
+}
+
+Result TorrentManager::addTorrent(const std::string &torrentPath, const std::string &savePath, TorrentAddOptions options)
 {
 	std::string resolvedSavePath = savePath;
 	Result validation = validateAddPaths(resolvedSavePath, &torrentPath);
@@ -228,7 +368,7 @@ Result TorrentManager::addTorrent(const std::string &torrentPath, const std::str
 		lt::add_torrent_params params;
 		params.save_path = resolvedSavePath;
 		params.ti = std::make_shared<lt::torrent_info>(torrentPath);
-		params.flags |= lt::torrent_flags::duplicate_is_error;
+		applyAddOptions(params, options);
 		const lt::info_hash_t expectedHash = params.ti->info_hashes();
 		{
 			std::lock_guard<std::mutex> lock(stateMutex);
@@ -249,7 +389,7 @@ Result TorrentManager::addTorrent(const std::string &torrentPath, const std::str
 			forgetUnrestoredTorrentLocked(hash);
 		}
 
-		std::cout << "Added torrent from file: " << handle.status().name << std::endl;
+		std::cout << "Added torrent from file: " << torrentPath << std::endl;
 		Utils::Logger::info("torrent", "Added torrent from file: " + torrentPath);
 		markStatusCacheStale(cacheMutex, lastCacheRefresh);
 		return Result::Success();
@@ -262,7 +402,7 @@ Result TorrentManager::addTorrent(const std::string &torrentPath, const std::str
 	}
 }
 
-Result TorrentManager::addMagnetTorrent(const std::string &magnetUri, const std::string &savePath)
+Result TorrentManager::addMagnetTorrent(const std::string &magnetUri, const std::string &savePath, TorrentAddOptions options)
 {
 	std::string resolvedSavePath = savePath;
 	Result validation = validateAddPaths(resolvedSavePath);
@@ -276,9 +416,9 @@ Result TorrentManager::addMagnetTorrent(const std::string &magnetUri, const std:
 		lt::add_torrent_params params = lt::parse_magnet_uri(magnetUri);
 		if (!params.info_hashes.has_v1() && !params.info_hashes.has_v2())
 			return Result::Failure("Magnet URI does not contain a supported info hash", ResultCode::InvalidInput);
-		std::cout << "Adding magnet torrent: " << params.name << " (hash: " << params.info_hashes.v1 << ")" << std::endl;
+		std::cout << "Adding magnet torrent: " << params.name << " (hash: " << hashForLog(params.info_hashes) << ")" << std::endl;
 		params.save_path = resolvedSavePath;
-		params.flags |= lt::torrent_flags::duplicate_is_error;
+		applyAddOptions(params, options);
 		if (params.info_hashes.has_v1() || params.info_hashes.has_v2())
 		{
 			std::lock_guard<std::mutex> lock(stateMutex);
@@ -297,7 +437,7 @@ Result TorrentManager::addMagnetTorrent(const std::string &magnetUri, const std:
 			forgetUnrestoredTorrentLocked(hash);
 		}
 
-		std::cout << "Added magnet torrent: " << handle.status().name << std::endl;
+		std::cout << "Added magnet torrent: " << hashForLog(hash) << std::endl;
 		Utils::Logger::info("torrent", "Added torrent from magnet URI");
 		markStatusCacheStale(cacheMutex, lastCacheRefresh);
 		return Result::Success();
@@ -429,6 +569,7 @@ Result TorrentManager::removeTorrent(const lt::info_hash_t &hash, TorrentRemoval
 			torrentFilePaths.erase(hash);
 			torrentDisplayNames.erase(hash);
 		}
+		ratioStopped.erase(hash);
 		markStatusCacheStale(cacheMutex, lastCacheRefresh);
 		Utils::Logger::info("torrent", "Removed torrent " + hashForLog(hash));
 
@@ -509,6 +650,38 @@ Result TorrentManager::executeCommand(const lt::info_hash_t &hash, TorrentComman
 		Utils::Logger::error("torrent", "Torrent command failed: " + std::string(e.what()));
 		return Result::Failure("Torrent command failed: " + std::string(e.what()));
 	}
+}
+
+TorrentBatchResult TorrentManager::removeTorrents(const std::vector<lt::info_hash_t> &hashes, TorrentRemovalMode removeMode)
+{
+	TorrentBatchResult result;
+	result.requested = hashes.size();
+	result.failures.reserve(hashes.size());
+	for (const auto &hash : hashes)
+	{
+		const Result operation = removeTorrent(hash, removeMode);
+		if (operation)
+			++result.succeeded;
+		else
+			result.failures.push_back({hash, operation.message});
+	}
+	return result;
+}
+
+TorrentBatchResult TorrentManager::executeCommand(const std::vector<lt::info_hash_t> &hashes, TorrentCommand command)
+{
+	TorrentBatchResult result;
+	result.requested = hashes.size();
+	result.failures.reserve(hashes.size());
+	for (const auto &hash : hashes)
+	{
+		const Result operation = executeCommand(hash, command);
+		if (operation)
+			++result.succeeded;
+		else
+			result.failures.push_back({hash, operation.message});
+	}
+	return result;
 }
 
 std::vector<ManagedTorrent> TorrentManager::getTorrentSnapshot() const
@@ -721,6 +894,18 @@ void TorrentManager::alertWorkerLoop()
 				Utils::Logger::warning("torrent", "Unable to save fast-resume data: " + failed->error.message());
 			}
 
+			if (auto *stats = lt::alert_cast<lt::session_stats_alert>(alert))
+			{
+				static const int dhtNodesMetric = lt::find_metric_idx("dht.dht_nodes");
+				static const int incomingMetric = lt::find_metric_idx("net.has_incoming_connections");
+				const auto counters = stats->counters();
+				if (dhtNodesMetric >= 0)
+					dhtNodes = counters[dhtNodesMetric];
+				if (incomingMetric >= 0)
+					incomingConnections = counters[incomingMetric] != 0;
+				continue;
+			}
+
 			if (auto *metadata = lt::alert_cast<lt::metadata_received_alert>(alert))
 			{
 				const auto hash = managedHash(metadata->handle);
@@ -744,10 +929,67 @@ void TorrentManager::alertWorkerLoop()
 				continue;
 			if (auto *torrentAlert = dynamic_cast<lt::torrent_alert *>(alert); event.hash && torrentAlert)
 				event.hash = managedHash(torrentAlert->handle);
-			if (eventsQueue_.size() >= maxQueuedEvents)
-				eventsQueue_.pop_front();
-			eventsQueue_.push_back(std::move(event));
+			if (lt::alert_cast<lt::torrent_finished_alert>(alert) && event.hash)
+			{
+				// Also posted when a complete torrent is restored at startup.
+				std::lock_guard<std::mutex> cacheLock(cacheMutex);
+				if (downloadingTorrents.erase(*event.hash) > 0)
+					event.type = TorrentEventType::Finished;
+			}
+			pushEventLocked(std::move(event));
 		}
+	}
+}
+
+void TorrentManager::pushEventLocked(TorrentEvent event)
+{
+	if (eventsQueue_.size() >= maxQueuedEvents)
+		eventsQueue_.pop_front();
+	eventsQueue_.push_back(std::move(event));
+}
+
+double TorrentManager::shareRatio(const lt::torrent_status &status)
+{
+	// Data that was already on the disk was never downloaded by this client.
+	const auto received = status.all_time_download > 0 ? status.all_time_download : status.total_wanted_done;
+	return received > 0 ? static_cast<double>(status.all_time_upload) / static_cast<double>(received) : 0.0;
+}
+
+void TorrentManager::enforceSeedRatio(const std::unordered_map<lt::info_hash_t, lt::torrent_status> &statuses)
+{
+	int limitPercent = 0;
+	{
+		std::lock_guard<std::mutex> lock(engineMutex);
+		limitPercent = engineLimits.seedRatioPercent;
+	}
+	if (limitPercent <= 0)
+		return;
+	for (const auto &[hash, status] : statuses)
+	{
+		const bool paused = (status.flags & lt::torrent_flags::paused) != lt::torrent_flags_t{};
+		// A torrent the user force-started is not managed by the queue limits.
+		const bool managed = (status.flags & lt::torrent_flags::auto_managed) != lt::torrent_flags_t{};
+		if (!status.is_finished || paused || !managed || ratioStopped.contains(hash)
+			|| shareRatio(status) * 100.0 < limitPercent)
+			continue;
+		try
+		{
+			status.handle.unset_flags(lt::torrent_flags::auto_managed);
+			status.handle.set_flags(lt::torrent_flags::paused);
+		}
+		catch (const std::exception &e)
+		{
+			Utils::Logger::warning("torrent", "Unable to stop seeding at the ratio limit: " + std::string(e.what()));
+			continue;
+		}
+		ratioStopped.insert(hash);
+		TorrentEvent event;
+		event.type = TorrentEventType::RatioReached;
+		event.category = "torrent";
+		event.message = "Seeding stopped at the share ratio limit: " + status.name;
+		event.hash = hash;
+		std::lock_guard<std::mutex> lock(alertMutex_);
+		pushEventLocked(std::move(event));
 	}
 }
 
@@ -784,11 +1026,38 @@ void TorrentManager::configureDiscovery(bool enableDht, bool enableUpnp, bool en
 	session.apply_settings(settings);
 }
 
+void TorrentManager::configureEngine(const EngineLimits &limits)
+{
+	lt::settings_pack settings;
+	settings.set_int(lt::settings_pack::connections_limit, std::max(limits.maxConnections, 2));
+	settings.set_int(lt::settings_pack::active_downloads, std::max(limits.maxActiveDownloads, 1));
+	settings.set_int(lt::settings_pack::active_seeds, std::max(limits.maxActiveSeeds, 1));
+
+	// Same order as every torrent operation: operationMutex comes first.
+	std::lock_guard<std::mutex> operationLock(operationMutex);
+	std::lock_guard<std::mutex> lock(engineMutex);
+	if (limits.seedRatioPercent != engineLimits.seedRatioPercent)
+		ratioStopped.clear();
+	if (networkStarted && limits.listenPort != engineLimits.listenPort)
+		settings.set_str(lt::settings_pack::listen_interfaces, listenInterfaces(limits.listenPort));
+	engineLimits = limits;
+	session.apply_settings(settings);
+}
+
+SessionStats TorrentManager::getSessionStats() const
+{
+	return {listening.load(), incomingConnections.load(), dhtNodes.load()};
+}
+
 void TorrentManager::startNetwork()
 {
 	const lt::settings_pack defaults = lt::default_settings();
 	lt::settings_pack settings;
-	settings.set_str(lt::settings_pack::listen_interfaces, defaults.get_str(lt::settings_pack::listen_interfaces));
+	{
+		std::lock_guard<std::mutex> lock(engineMutex);
+		networkStarted = true;
+		settings.set_str(lt::settings_pack::listen_interfaces, listenInterfaces(engineLimits.listenPort));
+	}
 	settings.set_bool(lt::settings_pack::enable_lsd, defaults.get_bool(lt::settings_pack::enable_lsd));
 	session.apply_settings(settings);
 	session.resume();
@@ -827,29 +1096,59 @@ std::uint64_t TorrentManager::getStatusRevision() const
 
 void TorrentManager::refreshStatusCache()
 {
+	// Serialize the session snapshot with add/remove/command operations. Query
+	// the session once instead of synchronously asking every copied
+	// torrent_handle for its status. The latter can race libtorrent's internal
+	// handle teardown on some platform builds, even when the registry itself is
+	// protected.
+	std::lock_guard<std::mutex> operationLock(operationMutex);
 	auto newCache = std::make_shared<std::unordered_map<lt::info_hash_t, lt::torrent_status>>();
 	const auto torrentsSnapshot = getTorrentSnapshot();
+	// Index by handle: a hybrid magnet stays registered under its v1 hash, while
+	// its status reports both hashes once the metadata arrives.
+	std::unordered_map<lt::torrent_handle, lt::info_hash_t> registeredHashes;
+	registeredHashes.reserve(torrentsSnapshot.size());
+	for (const auto &torrent : torrentsSnapshot)
+		registeredHashes.emplace(torrent.handle, torrent.hash);
+
 	bool complete = true;
 
-	// Refresh all torrent statuses
-	for (const auto &torrent : torrentsSnapshot)
+	try
 	{
-		if (torrent.handle.is_valid())
+		// The piece bitfields are large and only the selected torrent shows them:
+		// the overview section collects them.
+		const auto statuses = session.get_torrent_status([](const lt::torrent_status &) { return true; },
+			lt::torrent_handle::query_accurate_download_counters | lt::torrent_handle::query_name
+				| lt::torrent_handle::query_save_path);
+		for (const auto &status : statuses)
 		{
-			try
-			{
-				(*newCache)[torrent.hash] = torrent.handle.status();
-			}
-			catch (const std::exception &e)
-			{
-				complete = false;
-				Utils::Logger::warning("torrent", "Status refresh skipped a torrent: " + std::string(e.what()));
-			}
+			if (const auto found = registeredHashes.find(status.handle); found != registeredHashes.end())
+				newCache->emplace(found->second, status);
+		}
+		complete = newCache->size() == registeredHashes.size();
+		const auto now = std::chrono::steady_clock::now();
+		if (now - lastStatsRequest >= std::chrono::seconds(1))
+		{
+			lastStatsRequest = now;
+			listening = session.is_listening();
+			session.post_session_stats();
 		}
 	}
+	catch (const std::exception &e)
+	{
+		complete = false;
+		Utils::Logger::warning("torrent", "Status refresh failed: " + std::string(e.what()));
+	}
+	enforceSeedRatio(*newCache);
 
 	{
 		std::lock_guard<std::mutex> lock(cacheMutex);
+		std::erase_if(downloadingTorrents, [&newCache](const lt::info_hash_t &hash) { return !newCache->contains(hash); });
+		for (const auto &[hash, status] : *newCache)
+		{
+			if (status.state == lt::torrent_status::downloading && !status.is_finished)
+				downloadingTorrents.insert(hash);
+		}
 		// Keep the last known status for a torrent when libtorrent temporarily
 		// refuses to return a status. Replacing the whole cache with a partial
 		// snapshot makes existing selections disappear from the UI during a
@@ -924,7 +1223,7 @@ void TorrentManager::requestDetailsRefresh(const lt::info_hash_t &hash, TorrentD
 		const auto last = detailLastRefresh[index].find(hash);
 		const auto interval = section == TorrentDetailSection::Files
 			? std::chrono::milliseconds(500)
-			: section == TorrentDetailSection::Peers ? std::chrono::seconds(1) : std::chrono::seconds(5);
+			: section == TorrentDetailSection::Trackers ? std::chrono::seconds(2) : std::chrono::seconds(1);
 		if (last != detailLastRefresh[index].end() && std::chrono::steady_clock::now() - last->second < interval)
 			return;
 		if (pendingDetailRequests[index].insert(hash).second)
@@ -947,25 +1246,136 @@ Result TorrentManager::setFilePriority(const lt::info_hash_t &hash, int fileInde
 		return Result::Failure("Invalid file priority", ResultCode::InvalidInput);
 	std::lock_guard<std::mutex> operationLock(operationMutex);
 	lt::torrent_handle handle;
-	{
-		std::lock_guard<std::mutex> lock(stateMutex);
-		const auto it = torrents.find(hash);
-		if (it == torrents.end())
-			return Result::Failure("Torrent not found", ResultCode::NotFound);
-		handle = it->second;
-	}
-	if (!handle.is_valid())
-		return Result::Failure("Torrent handle is invalid", ResultCode::Unavailable);
+	if (const Result found = findHandle(hash, handle); !found)
+		return found;
 	try
 	{
 		handle.file_priority(lt::file_index_t(fileIndex), static_cast<lt::download_priority_t>(priority));
-		requestDetailsRefresh(hash, TorrentDetailSection::Files);
+		showFilePriority(hash, fileIndex, priority);
+		refreshDetailsNow(hash, TorrentDetailSection::Files);
 		return Result::Success();
 	}
 	catch (const std::exception &e)
 	{
 		return Result::Failure("Unable to set file priority: " + std::string(e.what()));
 	}
+}
+
+Result TorrentManager::setAllFilePriorities(const lt::info_hash_t &hash, int priority)
+{
+	if (priority < 0 || priority > 7)
+		return Result::Failure("Invalid file priority", ResultCode::InvalidInput);
+	std::lock_guard<std::mutex> operationLock(operationMutex);
+	lt::torrent_handle handle;
+	if (const Result found = findHandle(hash, handle); !found)
+		return found;
+	try
+	{
+		const auto metadata = handle.torrent_file();
+		if (!metadata)
+			return Result::Failure("The file list is not available yet", ResultCode::Unavailable, true);
+		handle.prioritize_files(std::vector<lt::download_priority_t>(
+			static_cast<std::size_t>(metadata->num_files()), static_cast<lt::download_priority_t>(priority)));
+		showFilePriority(hash, std::nullopt, priority);
+		refreshDetailsNow(hash, TorrentDetailSection::Files);
+		return Result::Success();
+	}
+	catch (const std::exception &e)
+	{
+		return Result::Failure("Unable to set file priorities: " + std::string(e.what()));
+	}
+}
+
+Result TorrentManager::addTracker(const lt::info_hash_t &hash, const std::string &url)
+{
+	constexpr std::size_t maxUrlLength = 2048;
+	const bool supported = url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0 || url.rfind("udp://", 0) == 0;
+	const auto host = supported ? url.find("://") + 3 : std::string::npos;
+	if (!supported || host >= url.size() || url[host] == '/' || url.size() > maxUrlLength
+		|| url.find_first_of(" \t\r\n") != std::string::npos)
+		return Result::Failure("Enter a tracker address that starts with http://, https:// or udp://", ResultCode::InvalidInput);
+	std::lock_guard<std::mutex> operationLock(operationMutex);
+	lt::torrent_handle handle;
+	if (const Result found = findHandle(hash, handle); !found)
+		return found;
+	try
+	{
+		const auto trackers = handle.trackers();
+		if (std::any_of(trackers.begin(), trackers.end(), [&url](const auto &entry) { return entry.url == url; }))
+			return Result::Failure("This tracker is already in the list", ResultCode::Duplicate);
+		handle.add_tracker(lt::announce_entry(url));
+		refreshDetailsNow(hash, TorrentDetailSection::Trackers);
+		return Result::Success();
+	}
+	catch (const std::exception &e)
+	{
+		return Result::Failure("Unable to add the tracker: " + std::string(e.what()));
+	}
+}
+
+Result TorrentManager::removeTracker(const lt::info_hash_t &hash, const std::string &url)
+{
+	std::lock_guard<std::mutex> operationLock(operationMutex);
+	lt::torrent_handle handle;
+	if (const Result found = findHandle(hash, handle); !found)
+		return found;
+	try
+	{
+		auto trackers = handle.trackers();
+		if (std::erase_if(trackers, [&url](const auto &entry) { return entry.url == url; }) == 0)
+			return Result::Failure("This tracker is no longer in the list", ResultCode::NotFound);
+		handle.replace_trackers(trackers);
+		refreshDetailsNow(hash, TorrentDetailSection::Trackers);
+		return Result::Success();
+	}
+	catch (const std::exception &e)
+	{
+		return Result::Failure("Unable to remove the tracker: " + std::string(e.what()));
+	}
+}
+
+Result TorrentManager::moveStorage(const lt::info_hash_t &hash, const std::string &destination)
+{
+	std::string resolved = destination;
+	if (const Result validation = validateAddPaths(resolved); !validation)
+		return validation;
+	std::lock_guard<std::mutex> operationLock(operationMutex);
+	lt::torrent_handle handle;
+	if (const Result found = findHandle(hash, handle); !found)
+		return found;
+	try
+	{
+		handle.move_storage(resolved, lt::move_flags_t::fail_if_exist);
+		return Result::Success();
+	}
+	catch (const std::exception &e)
+	{
+		return Result::Failure("Unable to move the data: " + std::string(e.what()), ResultCode::Storage);
+	}
+}
+
+void TorrentManager::showFilePriority(const lt::info_hash_t &hash, std::optional<int> fileIndex, int priority)
+{
+	std::lock_guard<std::mutex> lock(detailMutex);
+	auto &cache = detailCache[detailSectionIndex(TorrentDetailSection::Files)];
+	const auto found = cache.find(hash);
+	if (found == cache.end() || !found->second)
+		return;
+	// Readers keep the snapshot they already have, so it is replaced.
+	auto updated = std::make_shared<TorrentDetailsSnapshot>(*found->second);
+	for (auto &file : updated->files)
+		if (!fileIndex || file.index == *fileIndex)
+			file.priority = priority;
+	found->second = std::move(updated);
+}
+
+void TorrentManager::refreshDetailsNow(const lt::info_hash_t &hash, TorrentDetailSection section)
+{
+	{
+		std::lock_guard<std::mutex> lock(detailMutex);
+		detailLastRefresh[detailSectionIndex(section)].erase(hash);
+	}
+	requestDetailsRefresh(hash, section);
 }
 
 std::shared_ptr<TorrentDetailsSnapshot> TorrentManager::collectDetails(const DetailRequest &request)
@@ -1010,6 +1420,9 @@ std::shared_ptr<TorrentDetailsSnapshot> TorrentManager::collectDetails(const Det
 			const auto storage = torrentFile->files();
 			std::vector<std::int64_t> progress;
 			handle.file_progress(progress);
+			// One call for all files: asking for each one waits for the session
+			// thread every time.
+			const auto priorities = handle.get_file_priorities();
 			constexpr int maxFiles = 10000;
 			const int totalFiles = storage.num_files();
 			const int count = std::min(totalFiles, maxFiles);
@@ -1024,9 +1437,8 @@ std::shared_ptr<TorrentDetailsSnapshot> TorrentManager::collectDetails(const Det
 				file.relativePath = std::string(storage.file_path(index));
 				file.size = storage.file_size(index);
 				file.downloaded = i < static_cast<int>(progress.size()) ? progress[static_cast<std::size_t>(i)] : 0;
-				const auto priority = handle.file_priority(index);
-				file.priority = static_cast<int>(static_cast<lt::aux::underlying_index_t<
-					std::remove_cv_t<decltype(priority)>>::type>(priority));
+				file.priority = i < static_cast<int>(priorities.size())
+					? priorityValue(priorities[static_cast<std::size_t>(i)]) : priorityValue(lt::default_priority);
 				snapshot->files.push_back(std::move(file));
 			}
 		}
@@ -1051,7 +1463,33 @@ std::shared_ptr<TorrentDetailsSnapshot> TorrentManager::collectDetails(const Det
 				item.flags = flags;
 				item.downloadSpeed = peer.payload_down_speed;
 				item.uploadSpeed = peer.payload_up_speed;
+				item.progress = peer.progress;
 				snapshot->peers.push_back(std::move(item));
+			}
+		}
+		else if (request.section == TorrentDetailSection::Overview)
+		{
+			const auto status = handle.status(lt::torrent_handle::query_pieces
+				| lt::torrent_handle::query_distributed_copies | lt::torrent_handle::query_torrent_file);
+			auto &overview = snapshot->overview;
+			overview.pieceMap = buildPieceMap(status.pieces);
+			overview.completedPieces = status.num_pieces;
+			overview.availability = status.distributed_copies;
+			overview.addedTime = status.added_time;
+			overview.completedTime = status.completed_time;
+			overview.activeSeconds = std::chrono::duration_cast<std::chrono::seconds>(status.active_duration).count();
+			if (const auto metadata = status.torrent_file.lock())
+			{
+				overview.pieceCount = metadata->num_pieces();
+				overview.pieceLength = metadata->piece_length();
+				overview.comment = metadata->comment().substr(0, 500);
+				overview.isPrivate = metadata->priv();
+				// A seed reports no bitfield at all.
+				if (overview.pieceMap.empty() && status.is_seeding)
+				{
+					overview.pieceMap.assign(1, 255);
+					overview.completedPieces = overview.pieceCount;
+				}
 			}
 		}
 		else
@@ -1062,7 +1500,7 @@ std::shared_ptr<TorrentDetailsSnapshot> TorrentManager::collectDetails(const Det
 			snapshot->truncated = trackers.size() > maxTrackers;
 			snapshot->trackers.reserve(count);
 			for (std::size_t i = 0; i < count; ++i)
-				snapshot->trackers.push_back({trackers[i].url, trackers[i].verified});
+				snapshot->trackers.push_back(describeTracker(trackers[i]));
 		}
 		snapshot->state = TorrentDetailState::Ready;
 		return snapshot;

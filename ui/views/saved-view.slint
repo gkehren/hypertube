@@ -1,0 +1,29 @@
+import { AppTab } from "../enums.slint";
+import { AppState } from "../state/app.slint";
+import { SearchStore } from "../state/search.slint";
+import { Icons } from "../components/icon.slint";
+import { Divider, EmptyState, ViewHeader } from "../components/common.slint";
+import { SearchResultList } from "../components/search-result-list.slint";
+
+export component SavedView inherits VerticalLayout {
+    ViewHeader {
+        title: "Saved";
+        subtitle: SearchStore.favorites.length == 0 ? "" : "Search results you kept for later";
+    }
+    Divider { }
+    if (SearchStore.favorites.length > 0): SearchResultList {
+        vertical-stretch: 1;
+        rows: SearchStore.favorites;
+        sortable: false;
+        bookmark(id) => { SearchStore.remove-favorite(id); }
+    }
+    if (SearchStore.favorites.length == 0): EmptyState {
+        vertical-stretch: 1;
+        glyph: Icons.bookmark;
+        title: "Nothing saved yet";
+        text: "Use the bookmark next to a search result to find it here later.";
+        action: "Search";
+        action-glyph: Icons.search;
+        triggered => { AppState.navigate(AppTab.search); }
+    }
+}

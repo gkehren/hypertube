@@ -1,0 +1,35 @@
+import { DialogKind, NoticeLevel, RemovalMode } from "../enums.slint";
+
+// One dialog at most is open.
+export global DialogStore {
+    in property <DialogKind> open: DialogKind.none;
+    // Result of the last attempt, or a hint about the input.
+    in property <string> message;
+    in property <NoticeLevel> message-level: NoticeLevel.info;
+    // Names the torrent or torrents the dialog is about.
+    in property <string> subject;
+    in property <int> subject-count: 0;
+
+    // Magnet link or path of a .torrent file.
+    in-out property <string> source;
+    in-out property <string> directory;
+    in-out property <bool> start-paused: false;
+    in-out property <bool> sequential: false;
+    // Content of the chosen .torrent file, once read.
+    in property <string> summary;
+
+    // Fills the source from the clipboard once the dialog is open.
+    in-out property <bool> paste-on-open: false;
+
+    in-out property <string> tracker-url;
+
+    callback show(DialogKind);
+    callback close();
+    callback source-edited(string);
+    callback browse-source();
+    callback browse-directory();
+    callback confirm-add();
+    callback confirm-remove(RemovalMode);
+    callback confirm-move();
+    callback confirm-tracker();
+}

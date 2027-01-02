@@ -1,55 +1,136 @@
-#include "snapshot-window.h"
+#include "MainWindowFactory.hpp"
+#include "sample_data.hpp"
 
 #include <array>
-#include <cstdio>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
-#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
 {
 struct View
 {
-	const char *name;
-	AppTab tab;
-	bool addDialog = false;
-	bool removeDialog = false;
-	bool emptyTorrents = false;
-	bool largeTorrentModel = false;
-	bool emptySearch = false;
-	bool emptyFavorites = false;
-	bool emptyLogs = false;
-	bool emptyDetails = false;
+	std::string name;
+	// Runs after the sample data is in place.
+	std::function<void(const MainWindow &)> prepare;
 };
 
-std::shared_ptr<slint::Model<TorrentRow>> makeLargeTorrentModel()
+void showToast(const MainWindow &window, NoticeLevel level, const char *title, const char *message, const char *action)
 {
-	std::vector<TorrentRow> rows;
-	rows.reserve(10000);
-	for (int index = 0; index < 10000; ++index)
-	{
-		char suffix[5] {};
-		std::snprintf(suffix, sizeof(suffix), "%04x", index);
-		TorrentRow row;
-		row.id = slint::SharedString("v1:" + std::string(36, '0') + suffix);
-		row.name = slint::SharedString("Large model torrent " + std::to_string(index + 1) + " with a long elided title");
-		row.state_label = slint::SharedString(index % 3 == 0 ? "Downloading" : "Seeding");
-		row.progress = static_cast<float>(index % 101) / 100.0f;
-		row.progress_label = slint::SharedString(std::to_string(index % 101) + "%");
-		row.size_label = slint::SharedString("1.0 GiB");
-		row.download_rate_label = slint::SharedString(index % 3 == 0 ? "2.4 MiB/s" : "0 B/s");
-		row.upload_rate_label = slint::SharedString("128 KiB/s");
-		row.peers_label = slint::SharedString("12");
-		row.seeds_label = slint::SharedString("48");
-		row.eta_label = slint::SharedString("8m");
-		row.active = true;
-		rows.push_back(std::move(row));
-	}
-	return std::make_shared<slint::VectorModel<TorrentRow>>(std::move(rows));
+	const auto &toast = window.global<ToastStore>();
+	toast.set_level(level);
+	toast.set_title(title);
+	toast.set_message(message);
+	toast.set_action(action);
+	toast.set_visible(true);
+}
+
+std::vector<View> makeViews()
+{
+	const auto tab = [](AppTab value) {
+		return [value](const MainWindow &window) { window.global<AppState>().set_active_tab(value); };
+	};
+	const auto details = [](DetailsTab value) {
+		return [value](const MainWindow &window) { window.global<DetailsStore>().set_tab(value); };
+	};
+	const auto preferences = [](PreferencesSection value) {
+		return [value](const MainWindow &window) {
+			window.global<AppState>().set_active_tab(AppTab::Preferences);
+			window.global<PreferencesStore>().set_section(value);
+		};
+	};
+	const auto dialog = [](DialogKind value) {
+		return [value](const MainWindow &window) {
+			const auto &store = window.global<DialogStore>();
+			store.set_subject("debian-13.2.0-amd64-DVD-1.iso");
+			store.set_subject_count(1);
+			store.set_directory("/Users/sample/Downloads");
+			store.set_open(value);
+		};
+	};
+	const auto search = [](bool searching, bool failed, const char *message) {
+		return [=](const MainWindow &window) {
+			window.global<AppState>().set_active_tab(AppTab::Search);
+			const auto &store = window.global<SearchStore>();
+			store.set_results(std::make_shared<slint::VectorModel<SearchResultRow>>());
+			store.set_idle(!searching && !failed && message[0] == '\0');
+			store.set_searching(searching);
+			store.set_failed(failed);
+			store.set_message(message);
+			store.set_can_load_more(false);
+		};
+	};
+
+	return {
+		{"torrents", [](const MainWindow &) {}},
+		{"torrents-empty", SampleData::clearTorrents},
+		{"torrents-filtered", [](const MainWindow &window) {
+			const auto &store = window.global<TorrentStore>();
+			store.set_rows(std::make_shared<slint::VectorModel<TorrentRow>>());
+			store.set_filter("fedora");
+		}},
+		{"torrents-10000", [](const MainWindow &window) { SampleData::fillManyTorrents(window, 10000); }},
+		{"torrents-compact", [](const MainWindow &window) {
+			window.global<AppState>().set_sidebar_collapsed(true);
+			window.global<AppState>().set_details_collapsed(true);
+		}},
+		{"details-files", details(DetailsTab::Files)},
+		{"details-peers", details(DetailsTab::Peers)},
+		{"details-trackers", details(DetailsTab::Trackers)},
+		{"details-options", details(DetailsTab::Settings)},
+		{"search", tab(AppTab::Search)},
+		{"search-start", search(false, false, "")},
+		{"search-running", search(true, false, "")},
+		{"search-empty", search(false, false, "No torrent found")},
+		{"search-failed", search(false, true, "The search service did not answer. Try again in a moment.")},
+		{"saved", tab(AppTab::Favorites)},
+		{"saved-empty", [](const MainWindow &window) {
+			window.global<AppState>().set_active_tab(AppTab::Favorites);
+			window.global<SearchStore>().set_favorites(std::make_shared<slint::VectorModel<SearchResultRow>>());
+		}},
+		{"log", tab(AppTab::Logs)},
+		{"log-empty", [](const MainWindow &window) {
+			window.global<AppState>().set_active_tab(AppTab::Logs);
+			window.global<LogStore>().set_rows(std::make_shared<slint::VectorModel<LogRow>>());
+		}},
+		{"preferences-general", preferences(PreferencesSection::General)},
+		{"preferences-speed", preferences(PreferencesSection::Speed)},
+		{"preferences-connection", preferences(PreferencesSection::Connection)},
+		{"preferences-automation", preferences(PreferencesSection::Automation)},
+		{"preferences-search", preferences(PreferencesSection::Search)},
+		{"preferences-appearance", preferences(PreferencesSection::Appearance)},
+		{"preferences-errors", [](const MainWindow &window) {
+			window.global<AppState>().set_active_tab(AppTab::Preferences);
+			const auto &store = window.global<PreferencesStore>();
+			store.set_max_downloads("many");
+			store.set_max_downloads_error("This must be a whole number between 1 and 1000");
+			store.set_dirty(true);
+			store.set_message_level(NoticeLevel::Error);
+			store.set_message("Correct the fields in red first.");
+		}},
+		{"dialog-add", [dialog](const MainWindow &window) {
+			dialog(DialogKind::AddTorrent)(window);
+			window.global<DialogStore>().set_source("/Users/sample/Downloads/debian-13.2.0-amd64-DVD-1.iso.torrent");
+			window.global<DialogStore>().set_summary("debian-13.2.0-amd64-DVD-1.iso – 3.7 GB, 1 file");
+		}},
+		{"dialog-remove", dialog(DialogKind::RemoveTorrents)},
+		{"dialog-move", dialog(DialogKind::MoveData)},
+		{"dialog-tracker", dialog(DialogKind::AddTracker)},
+		{"dialog-shortcuts", dialog(DialogKind::Shortcuts)},
+		{"dialog-about", dialog(DialogKind::About)},
+		{"toast-success", [](const MainWindow &window) {
+			showToast(window, NoticeLevel::Success, "Download finished", "debian-13.2.0-amd64-DVD-1.iso", "Open folder");
+		}},
+		{"toast-error", [](const MainWindow &window) {
+			showToast(window, NoticeLevel::Error, "The data was not moved",
+				"Big Buck Bunny: the destination already contains a file with the same name.", "");
+		}},
+	};
 }
 
 void writeU16(std::ofstream &output, std::uint16_t value)
@@ -91,13 +172,17 @@ bool writeBmp(const std::filesystem::path &path, const slint::SharedPixelBuffer<
 	}
 	return output.good();
 }
-}
+} // namespace
 
+// Usage: slint-visual-snapshots [directory] [view] [size] [theme]
+// An empty filter matches everything.
 int main(int argc, char **argv)
 {
+	const auto argument = [&](int index) { return argc > index ? std::string(argv[index]) : std::string(); };
 	const std::filesystem::path outputDirectory = argc > 1 ? argv[1] : "slint-snapshots";
-	const std::string requestedView = argc > 2 ? argv[2] : "";
-	const std::string requestedSize = argc > 3 ? argv[3] : "";
+	const std::string requestedView = argument(2);
+	const std::string requestedSize = argument(3);
+	const std::string requestedTheme = argument(4);
 	std::error_code error;
 	std::filesystem::create_directories(outputDirectory, error);
 	if (error)
@@ -106,27 +191,15 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
-	const std::vector<std::pair<const char *, Theme>> themes {
+	const std::vector<std::pair<std::string, Theme>> themes {
 		{ "dark", Theme::Dark }, { "ocean", Theme::Ocean }, { "nord", Theme::Nord },
-		{ "dracula", Theme::Dracula }, { "cyberpunk", Theme::Cyberpunk }
+		{ "dracula", Theme::Dracula }, { "cyberpunk", Theme::Cyberpunk },
+		{ "system", Theme::System }, { "light", Theme::Light }, { "high-contrast", Theme::HighContrast }
 	};
+	const std::string referenceSize = "1280x760";
 	const std::vector<std::pair<unsigned, unsigned>> sizes {
-		{ 800, 600 }, { 900, 700 }, { 1024, 768 }, { 1280, 760 }, { 1440, 900 }, { 1920, 1080 }
+		{ 760, 560 }, { 900, 700 }, { 1024, 768 }, { 1280, 760 }, { 1440, 900 }, { 1920, 1080 }
 	};
-	const std::vector<View> views {
-		{ .name = "torrents", .tab = AppTab::Torrents }, { .name = "search", .tab = AppTab::Search },
-		{ .name = "favorites", .tab = AppTab::Favorites }, { .name = "logs", .tab = AppTab::Logs },
-		{ .name = "preferences", .tab = AppTab::Preferences },
-		{ .name = "add-dialog", .tab = AppTab::Torrents, .addDialog = true },
-		{ .name = "remove-dialog", .tab = AppTab::Torrents, .removeDialog = true },
-		{ .name = "torrents-empty", .tab = AppTab::Torrents, .emptyTorrents = true },
-		{ .name = "torrents-10000", .tab = AppTab::Torrents, .largeTorrentModel = true },
-		{ .name = "search-empty", .tab = AppTab::Search, .emptySearch = true },
-		{ .name = "favorites-empty", .tab = AppTab::Favorites, .emptyFavorites = true },
-		{ .name = "logs-empty", .tab = AppTab::Logs, .emptyLogs = true },
-		{ .name = "details-empty", .tab = AppTab::Torrents, .emptyDetails = true }
-	};
-	const auto largeTorrentModel = makeLargeTorrentModel();
 
 	std::size_t generated = 0;
 	for (const auto &[width, height] : sizes)
@@ -136,34 +209,30 @@ int main(int argc, char **argv)
 			continue;
 		for (const auto &[themeName, theme] : themes)
 		{
-			for (const auto &view : views)
+			if (!requestedTheme.empty() && requestedTheme != themeName)
+				continue;
+			// The layout does not depend on the theme, so each one is captured at
+			// one size only, unless a size is requested.
+			if (requestedSize.empty() && requestedTheme.empty() && sizeName != referenceSize && theme != Theme::Dark)
+				continue;
+			for (const auto &view : makeViews())
 			{
 				if (!requestedView.empty() && requestedView != view.name)
 					continue;
-				auto window = SnapshotWindow::create();
-				window->set_snapshot_tab(view.tab);
-				window->set_snapshot_theme(theme);
-				window->set_snapshot_add_dialog(view.addDialog);
-				window->set_snapshot_remove_dialog(view.removeDialog);
-				window->set_snapshot_empty_torrents(view.emptyTorrents);
-				window->set_snapshot_empty_search(view.emptySearch);
-				window->set_snapshot_empty_favorites(view.emptyFavorites);
-				window->set_snapshot_empty_logs(view.emptyLogs);
-				window->set_snapshot_empty_details(view.emptyDetails);
-				window->set_snapshot_width(static_cast<float>(width));
-				window->set_snapshot_height(static_cast<float>(height));
-				if (view.largeTorrentModel)
-					window->set_snapshot_torrent_rows(largeTorrentModel);
+				auto window = SlintUi::createMainWindow();
+				window->global<Tokens>().set_theme(theme);
 				window->window().set_size(slint::PhysicalSize { slint::Size<uint32_t> { width, height } });
+				SampleData::fill(*window);
+				view.prepare(*window);
 				window->show();
 				const auto pixels = window->window().take_snapshot();
 				window->hide();
+				const auto filename = view.name + '-' + themeName + '-' + sizeName + ".bmp";
 				if (!pixels)
 				{
-					std::cerr << "Renderer could not capture " << view.name << " at " << width << 'x' << height << '\n';
+					std::cerr << "Renderer could not capture " << filename << '\n';
 					return 1;
 				}
-				const auto filename = std::string(view.name) + '-' + themeName + '-' + std::to_string(width) + 'x' + std::to_string(height) + ".bmp";
 				if (!writeBmp(outputDirectory / filename, *pixels))
 				{
 					std::cerr << "Cannot write " << filename << '\n';

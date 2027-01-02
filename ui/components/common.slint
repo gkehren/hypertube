@@ -1,0 +1,276 @@
+import { Tokens } from "../theme.slint";
+import { Icon, Icons } from "icon.slint";
+import { ActionButton, FocusRing, IconButton } from "buttons.slint";
+
+// Secondary text under a title. The extra height keeps the tops of the letters:
+// a text is clipped to its box, which rarely starts on a whole pixel.
+export component Caption inherits Text {
+    color: Tokens.colors.muted;
+    font-size: Tokens.font-secondary;
+    wrap: word-wrap;
+    vertical-alignment: center;
+    min-height: self.preferred-height + 2px;
+}
+
+export component ProgressBar inherits Rectangle {
+    // From 0 to 1.
+    in property <float> value;
+    in property <color> ink: Tokens.colors.download;
+    in property <string> label: "Progress";
+
+    height: 4px;
+    min-width: 24px;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    border-radius: 2px;
+    background: Tokens.track;
+
+    accessible-role: progress-indicator;
+    accessible-label: root.label;
+    accessible-value: round(root.value * 100);
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+
+    Rectangle {
+        x: 0px;
+        width: parent.width * clamp(root.value, 0, 1);
+        height: 100%;
+        border-radius: 2px;
+        background: root.ink;
+    }
+}
+
+export component TabStrip inherits Rectangle {
+    in property <[string]> tabs;
+    in property <int> current;
+    callback selected(int);
+
+    height: 36px;
+    vertical-stretch: 0;
+    accessible-role: tab-list;
+    accessible-delegate-focus: root.current;
+    forward-focus: scope;
+
+    layout := HorizontalLayout {
+        alignment: start;
+        spacing: 2px;
+        for title[index] in root.tabs: Rectangle {
+            horizontal-stretch: 0;
+            accessible-role: tab;
+            accessible-label: title;
+            accessible-item-selectable: true;
+            accessible-item-selected: index == root.current;
+            accessible-item-index: index;
+            accessible-item-count: root.tabs.length;
+            accessible-action-default => { root.selected(index); }
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                Text {
+                    text: title;
+                    color: index == root.current || touch.has-hover ? Tokens.colors.foreground : Tokens.colors.muted;
+                    font-size: Tokens.font-base;
+                    font-weight: index == root.current ? 600 : 400;
+                    vertical-alignment: center;
+                }
+            }
+            if (index == root.current): Rectangle {
+                x: 10px;
+                y: parent.height - self.height;
+                width: parent.width - 20px;
+                height: 2px;
+                background: Tokens.colors.accent;
+            }
+            if (index == root.current && scope.has-focus): FocusRing { active: true; }
+            touch := TouchArea { clicked => { root.selected(index); } }
+        }
+    }
+
+    scope := FocusScope {
+        focus-on-click: false;
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow && root.current > 0) {
+                root.selected(root.current - 1);
+                return accept;
+            }
+            if (event.text == Key.RightArrow && root.current < root.tabs.length - 1) {
+                root.selected(root.current + 1);
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+// What a view shows instead of an empty list, with the next thing to do.
+export component EmptyState inherits VerticalLayout {
+    in property <string> glyph;
+    in property <string> title;
+    in property <string> text;
+    in property <string> action;
+    in property <string> action-glyph;
+    callback triggered();
+
+    alignment: center;
+    spacing: 8px;
+    padding: 20px;
+
+    HorizontalLayout {
+        alignment: center;
+        Icon { glyph: root.glyph; size: 32px; ink: Tokens.colors.muted; }
+    }
+    Text {
+        text: root.title;
+        color: Tokens.colors.foreground;
+        font-size: Tokens.font-heading;
+        font-weight: 600;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+    if (root.text != ""): HorizontalLayout {
+        alignment: center;
+        Text {
+            width: min(420px, root.width - 40px);
+            text: root.text;
+            color: Tokens.colors.muted;
+            font-size: Tokens.font-base;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+    if (root.action != ""): HorizontalLayout {
+        padding-top: 8px;
+        alignment: center;
+        ActionButton {
+            text: root.action;
+            glyph: root.action-glyph;
+            primary: true;
+            clicked => { root.triggered(); }
+        }
+    }
+}
+
+// A thin line between two areas that can be dragged to resize them.
+export component ResizeHandle inherits Rectangle {
+    in property <string> label;
+    in property <bool> horizontal: false;
+    // Size of the resized area, in logical pixels.
+    in property <int> value;
+    in property <int> minimum;
+    in property <int> maximum;
+    // The area grows when the handle moves left or up.
+    in property <bool> reversed: false;
+    callback changed-value(int);
+    callback released();
+
+    property <int> start;
+    property <length> origin-x;
+    property <length> origin-y;
+
+    function set(value: int) {
+        root.changed-value(clamp(value, root.minimum, max(root.minimum, root.maximum)));
+    }
+
+    background: touch.has-hover || touch.pressed || scope.has-focus ? Tokens.colors.accent : Tokens.colors.border;
+
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: root.value;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: 20;
+    accessible-action-increment => { root.set(root.value + 20); root.released(); }
+    accessible-action-decrement => { root.set(root.value - 20); root.released(); }
+
+    touch := TouchArea {
+        // Wider than the line, so that it can be grabbed.
+        x: root.horizontal ? 0px : -4px;
+        y: root.horizontal ? -4px : 0px;
+        width: root.horizontal ? parent.width : 9px;
+        height: root.horizontal ? 9px : parent.height;
+        mouse-cursor: root.horizontal ? row-resize : col-resize;
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                root.start = root.value;
+                root.origin-x = self.absolute-position.x + self.mouse-x;
+                root.origin-y = self.absolute-position.y + self.mouse-y;
+            }
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.up) {
+                root.released();
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                // The handle moves with the area: distances are absolute.
+                root.set(root.start + (root.reversed ? -1 : 1) * round((root.horizontal
+                    ? self.absolute-position.y + self.mouse-y - root.origin-y
+                    : self.absolute-position.x + self.mouse-x - root.origin-x) / 1px));
+            }
+        }
+    }
+
+    scope := FocusScope {
+        focus-on-click: false;
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => {
+            if (event.text == (root.horizontal ? Key.UpArrow : Key.LeftArrow)) {
+                root.set(root.value + (root.reversed ? 20 : -20));
+                root.released();
+                return accept;
+            }
+            if (event.text == (root.horizontal ? Key.DownArrow : Key.RightArrow)) {
+                root.set(root.value + (root.reversed ? -20 : 20));
+                root.released();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+// Title bar shared by every view.
+export component ViewHeader inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+
+    height: 56px;
+    vertical-stretch: 0;
+
+    HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 16px;
+        spacing: 8px;
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: 10px;
+            min-width: 0px;
+            Text {
+                text: root.title;
+                color: Tokens.colors.foreground;
+                font-size: Tokens.font-title;
+                font-weight: 600;
+                vertical-alignment: center;
+                accessible-role: text;
+            }
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: root.subtitle;
+                color: Tokens.colors.muted;
+                font-size: Tokens.font-secondary;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        @children
+    }
+}
+
+export component Divider inherits Rectangle {
+    height: 1px;
+    vertical-stretch: 0;
+    background: Tokens.colors.border;
+}

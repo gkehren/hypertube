@@ -3,6 +3,40 @@
 #include "presentation/UiFormatters.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <utility>
+
+namespace
+{
+std::string lowercase(std::string value)
+{
+	std::transform(value.begin(), value.end(), value.begin(), [](unsigned char character) {
+		return static_cast<char>(std::tolower(character));
+	});
+	return value;
+}
+
+void sortRows(std::vector<Presentation::SearchResultDto> &rows, Presentation::SearchSortField field, bool ascending)
+{
+	using Presentation::SearchResultDto;
+	using Presentation::SearchSortField;
+	const auto order = [&rows, ascending](auto key)
+	{
+		std::stable_sort(rows.begin(), rows.end(), [ascending, key](const SearchResultDto &left, const SearchResultDto &right) {
+			return ascending ? key(left) < key(right) : key(right) < key(left);
+		});
+	};
+	switch (field)
+	{
+	case SearchSortField::Relevance: break;
+	case SearchSortField::Name: order([](const SearchResultDto &row) { return lowercase(row.name); }); break;
+	case SearchSortField::Size: order([](const SearchResultDto &row) { return row.sizeBytes; }); break;
+	case SearchSortField::Seeders: order([](const SearchResultDto &row) { return row.seeders; }); break;
+	case SearchSortField::Leechers: order([](const SearchResultDto &row) { return row.leechers; }); break;
+	case SearchSortField::Published: order([](const SearchResultDto &row) { return row.createdUnix; }); break;
+	}
+}
+} // namespace
 
 namespace Presentation
 {
@@ -83,7 +117,7 @@ void SearchPresenter::update()
 		if (completion->result.code == ResultCode::Cancelled)
 		{
 			state_ = SearchState::Cancelled;
-			stateMessage_ = "Search cancelled.";
+			stateMessage_ = "The search was stopped.";
 		}
 		else
 		{
@@ -100,7 +134,7 @@ void SearchPresenter::update()
 	if (results_.empty())
 	{
 		state_ = SearchState::Empty;
-		stateMessage_ = "No torrents found.";
+		stateMessage_ = "No torrent found";
 	}
 	else
 	{
@@ -137,7 +171,8 @@ SearchResultDto SearchPresenter::toDto(const TorrentSearchResult &result, bool f
 	dto.ratioLabel = UiFormatters::formatRatio(result.seeders, result.leechers);
 	dto.completed = result.completed;
 	dto.completedLabel = UiFormatters::formatCount(result.completed);
-	dto.createdLabel = UiFormatters::formatUnixDate(result.createdUnix);
+	dto.createdUnix = result.createdUnix;
+	dto.createdLabel = result.createdUnix > 0 ? UiFormatters::formatUnixDate(result.createdUnix) : "–";
 	dto.lastSeenLabel = UiFormatters::formatUnixDate(result.scrapedDate);
 	dto.category = result.category;
 	dto.magnetUri = result.magnetUri;
@@ -161,8 +196,37 @@ std::vector<SearchResultDto> SearchPresenter::buildResultRows(bool favorites)
 	{
 		const bool isFav = favorites || (favoriteHashes.find(result.infoHash) != favoriteHashes.end());
 		rows.push_back(toDto(result, isFav));
+		rows.back().added = knownHashes_.contains(lowercase(result.infoHash));
 	}
+	if (!favorites)
+		sortRows(rows, sortField_, sortAscending_);
 	return rows;
+}
+
+void SearchPresenter::sortBy(SearchSortField field)
+{
+	const bool startsAscending = field == SearchSortField::Name;
+	if (field != sortField_)
+	{
+		sortField_ = field;
+		sortAscending_ = startsAscending;
+	}
+	else if (sortAscending_ == startsAscending)
+		sortAscending_ = !startsAscending;
+	else
+	{
+		sortField_ = SearchSortField::Relevance;
+		sortAscending_ = false;
+	}
+	++revision_;
+}
+
+void SearchPresenter::setKnownHashes(std::unordered_set<std::string> hashes)
+{
+	if (hashes == knownHashes_)
+		return;
+	knownHashes_ = std::move(hashes);
+	++revision_;
 }
 
 void SearchPresenter::addFavorite(const TorrentSearchResult &result)

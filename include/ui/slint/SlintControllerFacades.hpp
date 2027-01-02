@@ -1,174 +1,148 @@
 #pragma once
 
+#include "LogModelAdapter.hpp"
 #include "main-window.h"
-#include "presentation/PreferencesController.hpp"
+#include "presentation/LogsPresenter.hpp"
 #include "presentation/SearchPresenter.hpp"
 #include "presentation/TorrentDetailsPresenter.hpp"
 #include "presentation/TorrentListPresenter.hpp"
-#include "presentation/UiStateController.hpp"
-#include "presentation/LogsPresenter.hpp"
-#include "DialogService.hpp"
-#include "LogModelAdapter.hpp"
+#include "presentation/UiNotifications.hpp"
 
+#include <chrono>
 #include <functional>
 #include <string>
-
-class App;
-class TorrentAddController;
+#include <vector>
 
 namespace SlintUi
 {
+using Notify = std::function<void(Presentation::UiNotification)>;
 
+// The list of torrents and the commands that apply to its selection.
 class TorrentUiController
 {
 public:
-	TorrentUiController(Presentation::TorrentListPresenter &presenter, MainWindow &window,
-		Presentation::TorrentDetailsPresenter &detailsPresenter, std::function<void()> refresh,
-		std::function<void()> resetDetails, Presentation::TorrentSortField &sortField, bool &sortAscending,
-		bool &viewDirty, std::string &pendingRemoveId);
+	// changed() runs after the list or its selection changed. layoutChanged()
+	// runs after a choice that must be remembered, such as the sort order.
+	TorrentUiController(Presentation::TorrentListPresenter &presenter,
+		Presentation::TorrentDetailsPresenter &detailsPresenter, MainWindow &window,
+		std::function<void()> changed, std::function<void()> layoutChanged, Notify notify);
 
-	void select(const std::string &id);
-	void executeCommand(const std::string &id, UiTorrentCommand command);
-	void remove(const std::string &id);
-	void confirmRemove(RemovalMode mode);
-	void cancelRemove();
-	void navigate(int direction);
-	void copyMagnet(const std::string &id);
+	void select(const std::string &id, bool toggle, bool range);
+	void selectAll();
+	void clearSelection();
+	void moveSelection(int offset, bool extend);
 	void setCategory(TorrentCategory category);
 	void setTextFilter(const std::string &filter);
-	void sort(TorrentSort field);
+	void sortBy(TorrentSort field);
+	// Restores a saved order without saving it again.
+	void restoreSort(int field, bool ascending);
+
+	void run(UiTorrentCommand command);
+	void togglePaused(const std::string &id);
+	void pauseAll();
+	void resumeAll();
+	void askRemove();
+	void confirmRemove(RemovalMode mode);
+	void askMove();
+	void confirmMove();
+	void copyMagnet();
+	void openFolder();
+	void openFolderOf(const std::string &id);
 
 private:
-	bool validateId(const std::string &id, bool allowLoading = true);
+	void notify(Presentation::NotificationSeverity severity, std::string title, std::string message = {});
+	void runOn(const std::vector<std::string> &ids, ::TorrentCommand command);
+	void reportFailures(const std::string &title, const Presentation::TorrentBatchResult &result);
+	void showSort();
+	// Names the torrents a dialog is about.
+	void setDialogSubject(const std::vector<std::string> &ids);
+	// Points the details presenter at the primary selection.
+	bool usePrimarySelection();
+
 	Presentation::TorrentListPresenter &presenter_;
-	MainWindow &window_;
 	Presentation::TorrentDetailsPresenter &detailsPresenter_;
-	std::function<void()> refresh_;
-	std::function<void()> resetDetails_;
-	Presentation::TorrentSortField &sortField_;
-	bool &sortAscending_;
-	bool &viewDirty_;
-	std::string &pendingRemoveId_;
+	MainWindow &window_;
+	std::function<void()> changed_;
+	std::function<void()> layoutChanged_;
+	Notify notify_;
+	// What the open dialog applies to, whatever happens to the selection.
+	std::vector<std::string> dialogIds_;
+	int revealRequest_ = 0;
 };
 
 class SearchUiController
 {
 public:
-	SearchUiController(Presentation::SearchPresenter &presenter, MainWindow &window,
-		std::function<void()> refreshSearch);
+	SearchUiController(Presentation::SearchPresenter &presenter, MainWindow &window, std::function<void()> changed,
+		Notify notify);
 
 	void execute(const std::string &query);
 	void cancel();
 	void loadMore();
-	bool select(const std::string &id);
+	void sortBy(SearchSort field);
 	void toggleFavorite(const std::string &id);
-	void selectHistory(const std::string &query);
-	void clearHistory();
 	void removeFavorite(const std::string &id);
+	void copyMagnet(const std::string &id);
+	void clearHistory();
+	// A result or a saved torrent. Valid until the next search or change.
+	const TorrentSearchResult *find(const std::string &id) const;
 
 private:
 	Presentation::SearchPresenter &presenter_;
 	MainWindow &window_;
-	std::function<void()> refreshSearch_;
+	std::function<void()> changed_;
+	Notify notify_;
 };
 
 class DetailsUiController
 {
 public:
 	DetailsUiController(Presentation::TorrentDetailsPresenter &presenter, MainWindow &window,
-		std::function<void()> refresh, int &selectedTab, std::function<void()> resetRefresh,
-		std::function<void(int)> persistTab);
+		std::function<void()> changed, std::function<void()> layoutChanged, Notify notify);
 
-	void setTab(DetailsTab tab);
-	void action(DetailsAction action);
+	void selectTab(DetailsTab tab);
 	void previewFile(int fileIndex);
+	// Plays the largest media file, as soon as the list of files is known.
+	void preview();
 	void setFilePriority(int fileIndex, int priority);
-	void setSpeedLimits(const std::string &downloadLimit, const std::string &uploadLimit);
+	void setAllPriorities(int priority);
+	void copyText(const std::string &text);
+	void askTracker();
+	void confirmTracker();
+	void removeTracker(const std::string &url);
+	void applyLimits(const std::string &downloadLimit, const std::string &uploadLimit);
 	void setSequential(bool enabled);
+	void poll();
 
 private:
+	void notify(Presentation::NotificationSeverity severity, std::string title, std::string message = {});
+	// Shows a failure, and refreshes the details in any case.
+	void finish(const Result &result, const char *failureTitle);
+
 	Presentation::TorrentDetailsPresenter &presenter_;
 	MainWindow &window_;
-	std::function<void()> refresh_;
-	int &selectedTab_;
-	std::function<void()> resetRefresh_;
-	std::function<void(int)> persistTab_;
+	std::function<void()> changed_;
+	std::function<void()> layoutChanged_;
+	Notify notify_;
+	std::chrono::steady_clock::time_point previewDeadline_{};
 };
 
-class PreferencesUiController
+class LogUiController
 {
 public:
-	PreferencesUiController(Presentation::PreferencesController &preferences,
-		Presentation::UiStateController &uiState, MainWindow &window,
-		std::function<Presentation::UiStateSnapshot()> currentState);
+	LogUiController(Presentation::LogsPresenter &presenter, LogModelAdapter &model, MainWindow &window, Notify notify);
 
-	void changeTheme(Theme theme);
-	void toggleSidebar();
-	void resizeLayout(int sidebarWidth, int bottomPanelHeight);
-	void apply();
-	void clearTorznabSecret();
-	void clearProxySecret();
+	void setLevel(LogLevel level, bool enabled);
+	void setTextFilter(const std::string &filter);
+	void clear();
+	void exportReport();
+	void copy(const std::string &text);
 
 private:
-	Presentation::PreferencesController &preferences_;
-	Presentation::UiStateController &uiState_;
+	void showLevels();
+	Presentation::LogsPresenter &presenter_;
+	LogModelAdapter &model_;
 	MainWindow &window_;
-	std::function<Presentation::UiStateSnapshot()> currentState_;
-};
-
-class DialogCoordinator
-{
-public:
-	DialogCoordinator(App &app, TorrentAddController &addController,
-		Presentation::PreferencesController &preferences, Presentation::SearchPresenter &searchPresenter,
-		DialogService &dialogs, MainWindow &window, std::function<void()> refresh);
-
-	void openAddDialog();
-	// Shows a magnet URI or a .torrent path received from the system. Adding it
-	// still needs the user's confirmation, since any web page can send one.
-	void openExternalItem(const std::string &item);
-	void addSelectedSearchResult(const std::string &id);
-	void submitMagnet(const std::string &magnet, const std::string &savePath);
-	void submitTorrentFile(const std::string &path, const std::string &savePath);
-	void cancelAdd();
-	void browseTorrentFile();
-	void browseSaveDirectory();
-	void browsePreferenceDirectory();
-
-private:
-	App &app_;
-	TorrentAddController &addController_;
-	Presentation::PreferencesController &preferences_;
-	Presentation::SearchPresenter &searchPresenter_;
-	DialogService &dialogs_;
-	MainWindow &window_;
-	std::function<void()> refresh_;
-};
-
-class AppShellController
-{
-public:
-	AppShellController(Presentation::LogsPresenter &logs, LogModelAdapter &logModel, MainWindow &window,
-		Presentation::UiStateController &uiState, std::function<Presentation::UiStateSnapshot()> currentState,
-		bool &viewDirty, std::function<void()> resetDetails, std::function<void()> refresh, bool &focusRequest);
-
-	void setActiveTab(AppTab tab);
-	void clearLogs();
-	void exportDiagnostics();
-	void setLogFilter(LogLevel level, bool enabled);
-	void setLogAutoscroll(bool enabled);
-	void focusSearch();
-	void showAbout();
-
-private:
-	Presentation::LogsPresenter &logs_;
-	LogModelAdapter &logModel_;
-	MainWindow &window_;
-	Presentation::UiStateController &uiState_;
-	std::function<Presentation::UiStateSnapshot()> currentState_;
-	bool &viewDirty_;
-	std::function<void()> resetDetails_;
-	std::function<void()> refresh_;
-	bool &focusRequest_;
+	Notify notify_;
 };
 } // namespace SlintUi

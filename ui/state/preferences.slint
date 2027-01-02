@@ -1,0 +1,87 @@
+import { NoticeLevel, PreferencesSection, Theme } from "../enums.slint";
+import { ProfileRow, RuleRow, WatchedFolderRow } from "../types.slint";
+
+// A draft of the preferences. Nothing applies before `save`, except the theme.
+export global PreferencesStore {
+    in-out property <PreferencesSection> section: PreferencesSection.general;
+    in-out property <bool> dirty: false;
+    in property <bool> saving: false;
+    in property <string> message;
+    in property <NoticeLevel> message-level: NoticeLevel.info;
+
+    in-out property <string> download-path;
+    in property <string> download-path-error;
+    in-out property <string> max-downloads;
+    in property <string> max-downloads-error;
+    in-out property <string> max-seeds;
+    in property <string> max-seeds-error;
+    in-out property <string> seed-ratio;
+    in property <string> seed-ratio-error;
+
+    in-out property <string> download-limit;
+    in property <string> download-limit-error;
+    in-out property <string> upload-limit;
+    in property <string> upload-limit-error;
+    in-out property <bool> schedule-enabled: false;
+    in property <[ProfileRow]> profiles: [];
+    // Names offered by the rules.
+    in property <[string]> profile-names: [];
+    in property <[RuleRow]> rules: [];
+    in property <string> schedule-error;
+
+    in-out property <string> listen-port;
+    in property <string> listen-port-error;
+    in-out property <string> max-connections;
+    in property <string> max-connections-error;
+    in-out property <bool> enable-dht: true;
+    in-out property <bool> enable-upnp: true;
+    in-out property <bool> enable-natpmp: true;
+
+    in-out property <bool> proxy-enabled: false;
+    // Position in `proxy-types`.
+    in-out property <int> proxy-type: 0;
+    in property <[string]> proxy-types: [];
+    in-out property <string> proxy-host;
+    in property <string> proxy-host-error;
+    in-out property <string> proxy-port;
+    in property <string> proxy-port-error;
+    in-out property <string> proxy-username;
+    in-out property <string> proxy-password;
+    in property <bool> proxy-password-stored: false;
+    in-out property <bool> clear-proxy-password: false;
+
+    in property <[WatchedFolderRow]> folders: [];
+    in property <string> folders-error;
+
+    in-out property <bool> torznab-enabled: false;
+    in-out property <string> torznab-url;
+    in property <string> torznab-url-error;
+    in-out property <string> torznab-key;
+    in property <bool> torznab-key-stored: false;
+    in-out property <bool> clear-torznab-key: false;
+    in property <bool> testing: false;
+
+    callback change-theme(Theme);
+    callback save();
+    callback discard();
+    callback browse-download-path();
+    callback add-profile();
+    callback update-profile(int, ProfileRow);
+    callback remove-profile(int);
+    callback add-rule();
+    callback update-rule(int, RuleRow);
+    callback remove-rule(int);
+    callback add-folder();
+    callback update-folder(int, WatchedFolderRow);
+    callback remove-folder(int);
+    // Folder position, then 0 for the watched folder, 1 for the destination and
+    // 2 for the archive.
+    callback browse-folder(int, int);
+    callback test-torznab();
+    callback test-proxy();
+    callback cancel-test();
+
+    public function touch() {
+        root.dirty = true;
+    }
+}

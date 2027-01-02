@@ -1,0 +1,124 @@
+import { DialogKind, UiTorrentCommand } from "../enums.slint";
+import { Tokens } from "../theme.slint";
+import { AppState } from "../state/app.slint";
+import { TorrentStore } from "../state/torrents.slint";
+import { DialogStore } from "../state/dialogs.slint";
+import { Icons } from "../components/icon.slint";
+import { ActionButton, IconButton } from "../components/buttons.slint";
+import { TextField } from "../components/fields.slint";
+import { Divider, ResizeHandle, ViewHeader } from "../components/common.slint";
+import { TorrentTable } from "../components/torrent-table.slint";
+import { DetailsView } from "details-view.slint";
+
+export component TorrentsView inherits VerticalLayout {
+    // Keeps some rows visible whatever the saved height of the details.
+    property <int> highest-details: max(140, floor((root.height - 56px - 180px) / 1px));
+    property <bool> has-selection: TorrentStore.selected-count > 0;
+
+    public function focus-filter() {
+        filter.focus();
+        filter.select-all();
+    }
+    public function focus-rows() {
+        table.focus-rows();
+    }
+
+    property <bool> starting: true;
+    // Not in `init`: see DialogFrame.
+    Timer {
+        interval: 1ms;
+        running: root.starting;
+        triggered => {
+            root.starting = false;
+            table.focus-rows();
+        }
+    }
+
+    ViewHeader {
+        title: "Torrents";
+        subtitle: root.width < 720px ? "" : TorrentStore.selected-count > 1 ? TorrentStore.selected-count + " selected" : "";
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 2px;
+                IconButton {
+                    label: TorrentStore.selected-paused ? "Resume" : "Pause";
+                    glyph: TorrentStore.selected-paused ? Icons.play : Icons.pause;
+                    enabled: root.has-selection;
+                    clicked => { TorrentStore.toggle-selection(); }
+                }
+                IconButton {
+                    label: "Open folder";
+                    glyph: Icons.folder;
+                    enabled: root.has-selection;
+                    clicked => { TorrentStore.open-folder(); }
+                }
+                IconButton {
+                    label: "Copy magnet link";
+                    glyph: Icons.link;
+                    enabled: root.has-selection;
+                    clicked => { TorrentStore.copy-magnet(); }
+                }
+                IconButton {
+                    label: "Move up in the queue";
+                    glyph: Icons.sort-up;
+                    enabled: root.has-selection;
+                    clicked => { TorrentStore.run(UiTorrentCommand.queue-up); }
+                }
+                IconButton {
+                    label: "Move down in the queue";
+                    glyph: Icons.sort-down;
+                    enabled: root.has-selection;
+                    clicked => { TorrentStore.run(UiTorrentCommand.queue-down); }
+                }
+                IconButton {
+                    label: "Remove";
+                    glyph: Icons.trash;
+                    enabled: root.has-selection;
+                    clicked => { TorrentStore.remove(); }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            filter := TextField {
+                width: root.width < 620px ? 120px : clamp(root.width * 0.26, 160px, 260px);
+                placeholder: "Filter";
+                label: "Filter torrents by name";
+                glyph: Icons.search;
+                clearable: true;
+                text <=> TorrentStore.filter;
+                edited(text) => { TorrentStore.set-filter(text); }
+                accepted => { table.focus-rows(); }
+                dismissed => { table.focus-rows(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            ActionButton {
+                text: root.width < 620px ? "Add" : "Add torrent";
+                glyph: Icons.plus;
+                primary: true;
+                clicked => { DialogStore.show(DialogKind.add-torrent); }
+            }
+        }
+    }
+    Divider { }
+    table := TorrentTable { }
+    if (TorrentStore.total > 0): ResizeHandle {
+        height: 1px;
+        vertical-stretch: 0;
+        horizontal: true;
+        reversed: true;
+        label: "Resize the details";
+        value: AppState.details-height;
+        minimum: 140;
+        maximum: root.highest-details;
+        changed-value(value) => { if (!AppState.details-collapsed) { AppState.details-height = value; } }
+        released => { AppState.layout-changed(); }
+    }
+    if (TorrentStore.total > 0): DetailsView {
+        vertical-stretch: 0;
+        height: AppState.details-collapsed ? 38px : min(AppState.details-height, root.highest-details) * 1px;
+    }
+}

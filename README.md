@@ -3,9 +3,11 @@
 Hypertube is a cross-platform C++20 BitTorrent desktop client using libtorrent,
 cURL, nlohmann/json, and Slint.
 
-The application provides torrent file and magnet-link management, live torrent
-status, integrated search, favorites, history, filtering, configurable
-download behavior, persistent state, portable mode, and in-app diagnostics.
+It adds torrent files and magnet links, shows their files, peers, trackers, and
+pieces, and searches torrents-csv or a Torznab service. Speed limits can follow
+a weekly schedule, watched folders add new torrent files by themselves, and
+everything is restored at the next start. The interface has eight themes, works
+from the keyboard, and fits windows from 760×560 upward.
 
 ## Quick start
 
@@ -42,8 +44,7 @@ For AI-agent operating instructions, see [AGENTS.md](AGENTS.md).
 
 ## Project status
 
-Hypertube has production foundations and an initial UX-hardening pass. The
-current feature state, evidence, limitations, and planned work are maintained
+The current feature state, evidence, limitations, and planned work are maintained
 in [docs/features.md](docs/features.md).
 
 ## License

@@ -1,0 +1,221 @@
+import { Tokens } from "../theme.slint";
+import { Icon, Icons } from "icon.slint";
+
+// Shown for keyboard focus only: the controls do not take the focus on click.
+export component FocusRing inherits Rectangle {
+    in property <bool> active;
+    in property <length> radius: Tokens.radius;
+    if (root.active): Rectangle {
+        x: -2px;
+        y: -2px;
+        width: root.width + 4px;
+        height: root.height + 4px;
+        border-width: 2px;
+        border-color: Tokens.colors.accent;
+        border-radius: root.radius + 2px;
+    }
+}
+
+// Lets the keyboard reach and press an element that only has a TouchArea.
+export component KeyActivation inherits Rectangle {
+    in property <bool> enabled: true;
+    callback activated();
+
+    scope := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.activated();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    FocusRing { active: scope.has-focus; }
+}
+
+export component ActionButton inherits Rectangle {
+    in property <string> text;
+    in property <string> glyph;
+    in property <bool> primary: false;
+    // For an action that destroys data.
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    property <bool> solid: root.primary || root.danger;
+    property <color> fill: root.danger ? Tokens.colors.error : Tokens.colors.accent;
+    property <color> ink: root.danger ? Tokens.colors.background
+        : root.primary ? Tokens.colors.on-accent : Tokens.colors.foreground;
+
+    height: Tokens.control-height;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: Tokens.radius;
+    opacity: root.enabled ? 1 : 0.5;
+    background: root.solid ? (touch.pressed ? root.fill.mix(Tokens.colors.background, 75%)
+            : touch.has-hover ? root.fill.mix(Tokens.colors.foreground, 88%) : root.fill)
+        : touch.pressed ? Tokens.colors.selection : touch.has-hover ? Tokens.colors.hover : Tokens.colors.raised;
+    border-width: root.solid ? 0px : 1px;
+    border-color: Tokens.colors.control-border.with-alpha(0.55);
+    forward-focus: scope;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+
+    layout := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 7px;
+        alignment: center;
+        if (root.glyph != ""): VerticalLayout {
+            alignment: center;
+            Icon { glyph: root.glyph; ink: root.ink; size: 14px; }
+        }
+        Text {
+            text: root.text;
+            color: root.ink;
+            font-size: Tokens.font-base;
+            font-weight: root.solid ? 600 : 500;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+
+    scope := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    FocusRing { active: scope.has-focus; }
+}
+
+export component IconButton inherits Rectangle {
+    // Read by screen readers and shown as a tooltip.
+    in property <string> label;
+    in property <string> glyph;
+    in property <bool> enabled: true;
+    in property <bool> checked: false;
+    in property <bool> filled: false;
+    in property <length> size: Tokens.control-height;
+    in property <color> ink: root.checked ? Tokens.colors.accent : Tokens.colors.muted;
+    out property <bool> has-hover: touch.has-hover;
+    callback clicked();
+
+    width: root.size;
+    height: root.size;
+    border-radius: Tokens.radius;
+    opacity: root.enabled ? 1 : 0.4;
+    background: touch.pressed ? Tokens.colors.selection
+        : touch.has-hover && root.enabled ? Tokens.colors.hover : transparent;
+    forward-focus: scope;
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        glyph: root.glyph;
+        filled: root.filled;
+        ink: touch.has-hover && root.enabled && !root.checked ? Tokens.colors.foreground : root.ink;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+
+    scope := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    FocusRing { active: scope.has-focus; }
+
+    Tooltip { text: @markdown("\{root.label}"); }
+}
+
+// A choice that stays on or off, such as a log level or a day.
+export component Chip inherits Rectangle {
+    in property <string> text;
+    in property <string> description: root.text;
+    in property <bool> checked;
+    callback toggled();
+
+    height: 26px;
+    min-width: 30px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: 13px;
+    border-width: 1px;
+    border-color: root.checked ? Tokens.colors.accent : Tokens.colors.control-border.with-alpha(0.55);
+    background: root.checked ? Tokens.colors.selection : touch.has-hover ? Tokens.colors.hover : transparent;
+    forward-focus: scope;
+
+    accessible-role: checkbox;
+    accessible-label: root.description;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.toggled(); }
+
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        alignment: center;
+        Text {
+            text: root.text;
+            color: root.checked ? Tokens.colors.foreground : Tokens.colors.muted;
+            font-size: Tokens.font-secondary;
+            font-weight: root.checked ? 600 : 400;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea { clicked => { root.toggled(); } }
+
+    scope := FocusScope {
+        focus-on-click: false;
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.toggled();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    FocusRing { active: scope.has-focus; radius: 13px; }
+}

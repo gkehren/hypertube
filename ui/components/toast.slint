@@ -1,0 +1,62 @@
+import { NoticeLevel } from "../enums.slint";
+import { Tokens } from "../theme.slint";
+import { ToastStore } from "../state/app.slint";
+import { Caption } from "common.slint";
+import { Icon, Icons } from "icon.slint";
+import { ActionButton, IconButton } from "buttons.slint";
+
+export component Toast inherits Rectangle {
+    property <color> ink: ToastStore.level == NoticeLevel.error ? Tokens.colors.error
+        : ToastStore.level == NoticeLevel.warning ? Tokens.colors.warning
+        : ToastStore.level == NoticeLevel.success ? Tokens.colors.upload : Tokens.colors.accent;
+
+    background: Tokens.colors.raised;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Tokens.colors.control-border;
+    accessible-role: banner;
+    accessible-label: ToastStore.title + ". " + ToastStore.message;
+    accessible-live-region: polite;
+
+    // Keeps the clicks away from the view behind.
+    TouchArea { }
+
+    height: content.preferred-height;
+    content := HorizontalLayout {
+        padding: 12px;
+        padding-right: 8px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: start;
+            padding-top: 2px;
+            Icon {
+                glyph: ToastStore.level == NoticeLevel.error ? Icons.error
+                    : ToastStore.level == NoticeLevel.warning ? Icons.warning
+                    : ToastStore.level == NoticeLevel.success ? Icons.check : Icons.info;
+                ink: root.ink;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: ToastStore.title;
+                color: Tokens.colors.foreground;
+                font-size: Tokens.font-base;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+            if (ToastStore.message != ""): Caption { text: ToastStore.message; }
+        }
+        if (ToastStore.action != ""): VerticalLayout {
+            alignment: center;
+            ActionButton { height: 28px; text: ToastStore.action; clicked => { ToastStore.trigger(); } }
+        }
+        VerticalLayout {
+            alignment: start;
+            IconButton { size: 24px; label: "Dismiss"; glyph: Icons.close; clicked => { ToastStore.dismiss(); } }
+        }
+    }
+}

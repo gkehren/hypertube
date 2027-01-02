@@ -37,9 +37,15 @@ public:
 
 	std::optional<TorrentGeneralDetailsDto> buildGeneral() const;
 	TorrentDetailsDto buildSection(DetailsTab tab);
+	// Facts about the selected torrent. The pieces fill in once the worker has
+	// read them.
+	std::optional<TorrentOverviewDto> buildOverview();
 	std::optional<TorrentSettingsDto> buildSettings() const;
 
 	Result setFilePriority(int fileIndex, int priority);
+	Result setAllFilePriorities(int priority);
+	Result addTracker(const std::string &url);
+	Result removeTracker(const std::string &url);
 	Result setSpeedLimits(int downloadBytesPerSecond, int uploadBytesPerSecond);
 	Result setSequentialDownload(bool enabled);
 	Result openContainingFolder();
@@ -55,5 +61,6 @@ private:
 
 	std::optional<lt::torrent_handle> selectedHandle() const;
 	static DetailsState mapState(TorrentDetailState state);
+	static TorrentTrackerRowDto toRow(const TorrentTrackerSnapshot &tracker);
 };
 } // namespace Presentation

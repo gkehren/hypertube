@@ -15,6 +15,8 @@ struct UiStateSnapshot
 {
 	int theme = 0;
 	PreferencesSettings::UiLayout layout;
+
+	bool operator==(const UiStateSnapshot &) const = default;
 };
 
 class UiStateController
@@ -27,7 +29,9 @@ public:
 		ApplyCallback applyCallback = {}, ErrorCallback errorCallback = {});
 
 	void request(UiStateSnapshot state);
-	void poll();
+	// Returns the result of a save of the preferences that completed while this
+	// one was waiting for its turn.
+	std::optional<Result> poll();
 	Result flush();
 	bool hasPending() const { return pending_.has_value() || inFlight_.has_value() || waitingForSave_; }
 	const UiStateSnapshot &committed() const { return committed_; }

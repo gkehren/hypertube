@@ -4,31 +4,37 @@
 #include "LogModelAdapter.hpp"
 #include "SearchModelAdapter.hpp"
 #include "SlintModelAdapter.hpp"
-#include "app/App.hpp"
+#include "SystemUtils.hpp"
+#include "TorrentManager.hpp"
 #include "main-window.h"
 #include "presentation/LogsPresenter.hpp"
 #include "presentation/SearchPresenter.hpp"
 #include "presentation/TorrentDetailsPresenter.hpp"
 #include "presentation/TorrentListPresenter.hpp"
-#include "SystemUtils.hpp"
+#include "presentation/UiNotifications.hpp"
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+// Each coordinator copies the state of one presenter to the window, and only
+// when that state changed.
 namespace SlintUi
 {
 class TorrentRefreshCoordinator
 {
 public:
 	TorrentRefreshCoordinator(TorrentManager &manager, Presentation::TorrentListPresenter &presenter,
-		SlintModelAdapter &model, std::shared_ptr<slint::VectorModel<CategoryRow>> categories,
-		MainWindow &window, bool &viewDirty, std::vector<Presentation::TorrentRowDto> &visibleRows);
+		SlintModelAdapter &model, MainWindow &window);
 	void refresh(AppTab activeTab);
+	// The selection, the order or a filter changed.
+	void invalidate() { dirty_ = true; }
+	const std::shared_ptr<slint::VectorModel<CategoryRow>> &categories() const { return categories_; }
 
 private:
 	TorrentManager &manager_;
@@ -36,40 +42,42 @@ private:
 	SlintModelAdapter &model_;
 	std::shared_ptr<slint::VectorModel<CategoryRow>> categories_;
 	MainWindow &window_;
-	bool &viewDirty_;
-	std::vector<Presentation::TorrentRowDto> &visibleRows_;
 	std::uint64_t lastStatusRevision_ = 0;
+	bool dirty_ = true;
 };
 
 class SearchRefreshCoordinator
 {
 public:
-	SearchRefreshCoordinator(Presentation::SearchPresenter &presenter, SearchEngine &engine,
-		SearchModelAdapter &results, SearchModelAdapter &favorites,
-		std::shared_ptr<slint::VectorModel<slint::SharedString>> recent, MainWindow &window);
+	SearchRefreshCoordinator(Presentation::SearchPresenter &presenter, SearchEngine &engine, TorrentManager &torrents,
+		MainWindow &window);
 	void refreshIfNeeded(AppTab activeTab);
 	void forceRefresh();
 
 private:
+	void updateKnownTorrents();
+
 	Presentation::SearchPresenter &presenter_;
 	SearchEngine &engine_;
-	SearchModelAdapter &results_;
-	SearchModelAdapter &favorites_;
+	TorrentManager &torrents_;
+	SearchModelAdapter results_;
+	SearchModelAdapter favorites_;
 	std::shared_ptr<slint::VectorModel<slint::SharedString>> recent_;
 	MainWindow &window_;
 	std::uint64_t lastRevision_ = 0;
+	std::optional<std::uint64_t> lastCollectionRevision_;
 };
 
 class LogRefreshCoordinator
 {
 public:
 	LogRefreshCoordinator(Presentation::LogsPresenter &presenter, LogModelAdapter &model, MainWindow &window);
-	void refresh(AppTab activeTab);
+	// Returns the events of the torrents since the last call.
+	std::vector<TorrentEvent> refresh(AppTab activeTab);
 
 private:
 	Presentation::LogsPresenter &presenter_;
 	LogModelAdapter &model_;
-	MainWindow &window_;
 	std::uint64_t lastRevision_ = 0;
 };
 
@@ -77,38 +85,43 @@ class DetailsRefreshCoordinator
 {
 public:
 	DetailsRefreshCoordinator(Presentation::TorrentListPresenter &torrentPresenter,
-		Presentation::TorrentDetailsPresenter &detailsPresenter, DetailsModelAdapter &model,
-		MainWindow &window, int &selectedTab, std::vector<Presentation::TorrentRowDto> &visibleRows);
+		Presentation::TorrentDetailsPresenter &detailsPresenter, DetailsModelAdapter &model, MainWindow &window);
 	void refresh(AppTab activeTab);
-	void reset();
-	void clearSelection(const std::string &message = "Select a torrent");
-	void clearDetailsContentPreservingSelection(const std::string &id, const std::string &name, const std::string &message);
+	// Makes the next refresh run at once.
+	void invalidate() { lastRefresh_ = {}; }
 
 private:
-	void clear(const std::string &message);
+	void clear(LoadState state, const std::string &message);
+	void showSummary(const Presentation::TorrentRowDto &row, const Presentation::TorrentGeneralDetailsDto &details);
+	void showLimits();
+	void showSection(DetailsTab tab);
+
 	Presentation::TorrentListPresenter &torrentPresenter_;
 	Presentation::TorrentDetailsPresenter &detailsPresenter_;
 	DetailsModelAdapter &model_;
 	MainWindow &window_;
-	int &selectedTab_;
-	std::vector<Presentation::TorrentRowDto> &visibleRows_;
-	std::uint64_t lastRevision_ = 0;
-	std::string lastTorrentId_;
+	std::string shownId_;
 	std::optional<std::pair<int, int>> shownLimits_;
-	int lastTab_ = -1;
 	std::chrono::steady_clock::time_point lastRefresh_{};
 };
 
 class NotificationController
 {
 public:
-	NotificationController(Utils::SystemUtils::SystemOpener &opener,
-		Presentation::TorrentListPresenter &presenter, MainWindow &window);
+	// onAction receives the identifier of the action the user chose.
+	NotificationController(Utils::SystemUtils::SystemOpener &opener, MainWindow &window,
+		std::function<void(const std::string &)> onAction);
+	void notify(Presentation::UiNotification notification);
+	void dismiss();
+	void activateAction();
 	void drain();
 
 private:
+	void show();
+
 	Utils::SystemUtils::SystemOpener &opener_;
-	Presentation::TorrentListPresenter &presenter_;
 	MainWindow &window_;
+	std::function<void(const std::string &)> onAction_;
+	Presentation::NotificationQueue queue_;
 };
 } // namespace SlintUi

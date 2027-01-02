@@ -1,4 +1,5 @@
 #include "LogModelAdapter.hpp"
+#include "ModelSync.hpp"
 #include "SlintString.hpp"
 
 LogModelAdapter::LogModelAdapter()
@@ -8,9 +9,17 @@ LogModelAdapter::LogModelAdapter()
 
 void LogModelAdapter::update(const std::vector<Presentation::LogRowDto> &rows)
 {
-	while (model_->row_count() > 0)
-		model_->erase(model_->row_count() - 1);
+	std::vector<LogRow> next;
+	next.reserve(rows.size());
 	for (const auto &row : rows)
-		model_->push_back(LogRow{SlintUi::toSharedString(row.timestamp), SlintUi::toSharedString(row.level),
-			SlintUi::toSharedString(row.category), SlintUi::toSharedString(row.message), row.severity});
+	{
+		LogRow result{};
+		result.timestamp = SlintUi::toSharedString(row.timestamp);
+		result.level = SlintUi::toSharedString(row.level);
+		result.category = SlintUi::toSharedString(row.category);
+		result.message = SlintUi::toSharedString(row.message);
+		result.severity = row.severity;
+		next.push_back(std::move(result));
+	}
+	SlintUi::syncModel(*model_, next);
 }

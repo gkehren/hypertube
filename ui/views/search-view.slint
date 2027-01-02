@@ -1,0 +1,157 @@
+import { AppTab, PreferencesSection } from "../enums.slint";
+import { Tokens } from "../theme.slint";
+import { AppState } from "../state/app.slint";
+import { SearchStore } from "../state/search.slint";
+import { PreferencesStore } from "../state/preferences.slint";
+import { Icons } from "../components/icon.slint";
+import { ActionButton, KeyActivation } from "../components/buttons.slint";
+import { TextField } from "../components/fields.slint";
+import { Divider, EmptyState, ViewHeader } from "../components/common.slint";
+import { SearchResultList } from "../components/search-result-list.slint";
+
+export component SearchView inherits VerticalLayout {
+    property <int> focus-request: SearchStore.focus-request;
+    property <bool> has-results: SearchStore.results.length > 0;
+
+    property <bool> starting: true;
+    // Not in `init`: see DialogFrame.
+    Timer {
+        interval: 1ms;
+        running: root.starting;
+        triggered => {
+            root.starting = false;
+            field.focus();
+        }
+    }
+    changed focus-request => {
+        field.focus();
+        field.select-all();
+    }
+
+    ViewHeader {
+        title: "Search";
+        subtitle: SearchStore.provider == "" ? "" : "on " + SearchStore.provider;
+    }
+    HorizontalLayout {
+        vertical-stretch: 0;
+        padding-left: 20px;
+        padding-right: 16px;
+        padding-bottom: 14px;
+        spacing: 8px;
+        field := TextField {
+            height: 36px;
+            placeholder: "What are you looking for?";
+            glyph: Icons.search;
+            clearable: true;
+            text <=> SearchStore.query;
+            accepted(text) => { SearchStore.execute(text); }
+        }
+        ActionButton {
+            height: 36px;
+            text: SearchStore.searching ? "Stop" : "Search";
+            primary: !SearchStore.searching;
+            enabled: SearchStore.searching || SearchStore.query != "";
+            clicked => {
+                if (SearchStore.searching) {
+                    SearchStore.cancel();
+                } else {
+                    SearchStore.execute(SearchStore.query);
+                }
+            }
+        }
+    }
+    Divider { }
+    if (root.has-results && SearchStore.message != ""): HorizontalLayout {
+        vertical-stretch: 0;
+        padding: 8px;
+        padding-left: 20px;
+        Text {
+            text: SearchStore.message;
+            color: SearchStore.failed ? Tokens.colors.error : Tokens.colors.muted;
+            font-size: Tokens.font-secondary;
+            wrap: word-wrap;
+        }
+    }
+    if (root.has-results): SearchResultList {
+        vertical-stretch: 1;
+        rows: SearchStore.results;
+        can-load-more: SearchStore.can-load-more;
+        loading: SearchStore.searching;
+        bookmark(id) => { SearchStore.toggle-favorite(id); }
+        load-more => { SearchStore.load-more(); }
+    }
+    if (!root.has-results && SearchStore.searching): EmptyState {
+        vertical-stretch: 1;
+        glyph: Icons.search;
+        title: "Searching…";
+    }
+    if (!root.has-results && !SearchStore.searching && SearchStore.failed): EmptyState {
+        vertical-stretch: 1;
+        glyph: Icons.warning;
+        title: "The search failed";
+        text: SearchStore.message;
+        action: "Search settings";
+        triggered => {
+            PreferencesStore.section = PreferencesSection.search;
+            AppState.navigate(AppTab.preferences);
+        }
+    }
+    if (!root.has-results && !SearchStore.searching && !SearchStore.failed && !SearchStore.idle): EmptyState {
+        vertical-stretch: 1;
+        glyph: Icons.search;
+        title: SearchStore.message;
+        text: "Try fewer words or another spelling.";
+    }
+    if (!root.has-results && !SearchStore.searching && !SearchStore.failed && SearchStore.idle): VerticalLayout {
+        vertical-stretch: 1;
+        padding: 20px;
+        spacing: 4px;
+        alignment: start;
+        if (SearchStore.recent.length == 0): Text {
+            text: "Results appear here. Save the ones you want to keep for later.";
+            color: Tokens.colors.muted;
+            font-size: Tokens.font-base;
+            wrap: word-wrap;
+        }
+        if (SearchStore.recent.length > 0): HorizontalLayout {
+            padding-bottom: 4px;
+            Text {
+                horizontal-stretch: 1;
+                text: "Recent searches";
+                color: Tokens.colors.muted;
+                font-size: Tokens.font-secondary;
+                vertical-alignment: center;
+            }
+            ActionButton {
+                height: 26px;
+                text: "Clear";
+                clicked => { SearchStore.clear-history(); }
+            }
+        }
+        for query in SearchStore.recent: Rectangle {
+            height: 34px;
+            border-radius: Tokens.radius;
+            background: recent-touch.has-hover ? Tokens.colors.hover : transparent;
+            accessible-role: button;
+            accessible-label: "Search again for " + query;
+            accessible-action-default => { SearchStore.query = query; SearchStore.execute(query); }
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                Text {
+                    text: query;
+                    color: Tokens.colors.foreground;
+                    font-size: Tokens.font-base;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            recent-touch := TouchArea {
+                clicked => { SearchStore.query = query; SearchStore.execute(query); }
+            }
+            KeyActivation {
+                activated => { SearchStore.query = query; SearchStore.execute(query); }
+            }
+        }
+    }
+}

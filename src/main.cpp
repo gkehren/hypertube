@@ -1,3 +1,4 @@
+#include "MainWindowFactory.hpp"
 #include "SlintAppController.hpp"
 
 #include <curl/curl.h>
@@ -72,7 +73,7 @@ int main(int argc, char **argv)
 		}
 		int controllerExitCode = 0;
 		{
-			auto window = MainWindow::create();
+			auto window = SlintUi::createMainWindow();
 			SlintAppController controller(app, window);
 			controller.bind();
 			controller.queueExternalItems(items);

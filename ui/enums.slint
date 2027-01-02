@@ -1,3 +1,6 @@
+// AppTab, TorrentCategory, TorrentSort, DetailsTab and Theme are persisted or
+// mapped by position: append new values, never reorder them.
+
 export enum AppTab {
     torrents,
     search,
@@ -31,6 +34,18 @@ export enum TorrentCategory {
     paused,
     active,
     inactive,
+    failed,
+}
+
+// What the state icon of a torrent shows.
+export enum TorrentState {
+    downloading,
+    seeding,
+    completed,
+    paused,
+    queued,
+    checking,
+    failed,
 }
 
 export enum TorrentSort {
@@ -44,6 +59,16 @@ export enum TorrentSort {
     eta,
     seeds,
     peers,
+    ratio,
+}
+
+export enum SearchSort {
+    relevance,
+    name,
+    size,
+    seeders,
+    leechers,
+    published,
 }
 
 export enum DetailsTab {
@@ -54,9 +79,45 @@ export enum DetailsTab {
     settings,
 }
 
-export enum DetailsAction {
-    open-containing-folder,
-    preview-largest-media,
+// Progress of the data shown by a view that fills in later.
+export enum LoadState {
+    loading,
+    ready,
+    empty,
+    failed,
+}
+
+export enum TrackerState {
+    not-contacted,
+    updating,
+    working,
+    failed,
+}
+
+export enum PreferencesSection {
+    general,
+    speed,
+    connection,
+    automation,
+    search,
+    appearance,
+}
+
+export enum DialogKind {
+    none,
+    add-torrent,
+    remove-torrents,
+    move-data,
+    add-tracker,
+    shortcuts,
+    about,
+}
+
+export enum NoticeLevel {
+    info,
+    success,
+    warning,
+    error,
 }
 
 export enum Theme {
@@ -65,6 +126,9 @@ export enum Theme {
     nord,
     dracula,
     cyberpunk,
+    system,
+    light,
+    high-contrast,
 }
 
 export enum LogLevel {

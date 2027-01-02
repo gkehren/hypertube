@@ -1,0 +1,148 @@
+import { Tokens } from "../theme.slint";
+import { AppState, TransferStore } from "../state/app.slint";
+import { Icon, Icons } from "../components/icon.slint";
+import { FocusRing, IconButton } from "../components/buttons.slint";
+
+component StatusText inherits Text {
+    color: Tokens.colors.muted;
+    font-size: Tokens.font-secondary;
+    vertical-alignment: center;
+}
+
+// Shows what limits the speed and changes it for a while.
+component LimitButton inherits Rectangle {
+    horizontal-stretch: 0;
+    border-radius: 4px;
+    background: touch.has-hover ? Tokens.colors.hover : transparent;
+    forward-focus: scope;
+
+    accessible-role: button;
+    accessible-label: "Speed limit: " + TransferStore.limit-label;
+    accessible-description: TransferStore.limit-hint;
+    accessible-action-default => { root.open(); }
+
+    function open() {
+        menu.show({ x: 0px, y: -8px });
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 6px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                glyph: Icons.gauge;
+                size: 14px;
+                ink: TransferStore.overridden ? Tokens.colors.accent : Tokens.colors.muted;
+            }
+        }
+        StatusText {
+            text: TransferStore.limit-label;
+            color: TransferStore.overridden ? Tokens.colors.foreground : Tokens.colors.muted;
+        }
+    }
+
+    touch := TouchArea { clicked => { root.open(); } }
+
+    scope := FocusScope {
+        focus-on-click: false;
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.open();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    FocusRing { active: scope.has-focus; radius: 4px; }
+
+    menu := ContextMenuArea {
+        enabled: false;
+        Menu {
+            MenuItem {
+                title: "Use the normal limits";
+                enabled: TransferStore.overridden;
+                activated => { TransferStore.clear-override(); }
+            }
+            MenuSeparator { }
+            Menu {
+                title: "No speed limit";
+                MenuItem { title: "For 30 minutes"; activated => { TransferStore.override-limits(-1, 30); } }
+                MenuItem { title: "For 1 hour"; activated => { TransferStore.override-limits(-1, 60); } }
+                MenuItem { title: "For 4 hours"; activated => { TransferStore.override-limits(-1, 240); } }
+            }
+            for profile[index] in TransferStore.profiles: Menu {
+                title: profile;
+                MenuItem { title: "For 30 minutes"; activated => { TransferStore.override-limits(index, 30); } }
+                MenuItem { title: "For 1 hour"; activated => { TransferStore.override-limits(index, 60); } }
+                MenuItem { title: "For 4 hours"; activated => { TransferStore.override-limits(index, 240); } }
+                MenuItem { title: "Until the schedule changes"; activated => { TransferStore.override-limits(index, 0); } }
+            }
+        }
+    }
+
+    Tooltip { text: @markdown("\{TransferStore.limit-hint}"); }
+}
+
+export component StatusBar inherits Rectangle {
+    height: 30px;
+    vertical-stretch: 0;
+    background: Tokens.colors.sidebar;
+    accessible-role: content-info;
+    accessible-label: "Status";
+
+    Rectangle {
+        y: 0px;
+        height: 1px;
+        background: Tokens.colors.border;
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 12px;
+        padding-top: 1px;
+        spacing: 14px;
+
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                size: 24px;
+                label: AppState.sidebar-collapsed ? "Show the sidebar" : "Hide the sidebar";
+                glyph: Icons.sidebar;
+                clicked => { AppState.toggle-sidebar(); }
+            }
+        }
+        Rectangle {
+            horizontal-stretch: 0;
+            HorizontalLayout {
+                spacing: 7px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 8px;
+                        height: 8px;
+                        border-radius: 4px;
+                        background: TransferStore.reachable ? Tokens.colors.upload
+                            : TransferStore.online ? Tokens.colors.warning : Tokens.colors.muted;
+                    }
+                }
+                StatusText { text: TransferStore.connection-label; }
+            }
+            Tooltip { text: @markdown("\{TransferStore.connection-hint}"); }
+        }
+        StatusText {
+            text: TransferStore.dht-label;
+            visible: root.width > 620px;
+        }
+        Rectangle { horizontal-stretch: 1; }
+        LimitButton { }
+        StatusText {
+            text: TransferStore.free-space;
+            visible: root.width > 560px;
+        }
+    }
+}

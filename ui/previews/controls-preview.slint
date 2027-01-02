@@ -1,0 +1,70 @@
+import { Theme } from "../enums.slint";
+import { Tokens } from "../theme.slint";
+import { ActionButton, Chip, IconButton } from "../components/buttons.slint";
+import { CheckField, SelectField, TextField, ToggleSwitch } from "../components/fields.slint";
+import { EmptyState, ProgressBar, TabStrip } from "../components/common.slint";
+import { Icons } from "../components/icon.slint";
+
+// Every control on one page, to check a change against all the themes.
+export component ControlsPreview inherits Window {
+    property <[string]> themes: ["Dark", "Ocean", "Nord", "Dracula", "Cyberpunk", "System", "Light", "High contrast"];
+    property <[Theme]> theme-values: [Theme.dark, Theme.ocean, Theme.nord, Theme.dracula, Theme.cyberpunk, Theme.system, Theme.light, Theme.high-contrast];
+    property <int> theme-index: 0;
+    property <int> tab: 0;
+
+    title: "Hypertube controls";
+    preferred-width: 640px;
+    preferred-height: 620px;
+    background: Tokens.colors.background;
+    default-font-size: Tokens.font-base;
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 16px;
+        alignment: start;
+
+        SelectField {
+            label: "Theme";
+            options: root.themes;
+            current: root.theme-index;
+            selected(index) => { root.theme-index = index; Tokens.theme = root.theme-values[index]; }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            ActionButton { text: "Primary"; glyph: Icons.plus; primary: true; }
+            ActionButton { text: "Secondary"; }
+            ActionButton { text: "Danger"; danger: true; }
+            ActionButton { text: "Disabled"; enabled: false; }
+            IconButton { label: "Close"; glyph: Icons.close; }
+            Chip { text: "Checked"; checked: true; }
+            Chip { text: "Unchecked"; checked: false; }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            TextField { placeholder: "Text"; clearable: true; }
+            TextField { placeholder: "Invalid"; invalid: true; }
+            TextField { placeholder: "Disabled"; enabled: false; }
+        }
+        HorizontalLayout {
+            spacing: 16px;
+            alignment: start;
+            ToggleSwitch { label: "On"; checked: true; }
+            ToggleSwitch { label: "Off"; }
+            CheckField { text: "Checked"; checked: true; }
+            CheckField { text: "Unchecked"; }
+        }
+        TabStrip {
+            tabs: ["First", "Second", "Third"];
+            current: root.tab;
+            selected(index) => { root.tab = index; }
+        }
+        ProgressBar { value: 0.62; }
+        EmptyState {
+            glyph: Icons.search;
+            title: "Nothing to show";
+            text: "An empty view explains what to do next.";
+            action: "Do it";
+        }
+    }
+}

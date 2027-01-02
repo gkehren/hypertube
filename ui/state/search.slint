@@ -1,0 +1,30 @@
+import { SearchSort } from "../enums.slint";
+import { SearchResultRow } from "../types.slint";
+
+export global SearchStore {
+    in-out property <string> query;
+    in property <string> provider;
+    in property <bool> searching: false;
+    in property <bool> can-load-more: false;
+    // Nothing has been searched yet.
+    in property <bool> idle: true;
+    in property <bool> failed: false;
+    in property <string> message;
+    in property <[SearchResultRow]> results: [];
+    in property <[SearchResultRow]> favorites: [];
+    in property <[string]> recent: [];
+    in property <SearchSort> sort: SearchSort.relevance;
+    in property <bool> sort-ascending: false;
+    // Changes each time the search field must take the focus.
+    in property <int> focus-request: 0;
+
+    callback execute(string);
+    callback cancel();
+    callback load-more();
+    callback sort-by(SearchSort);
+    callback add(string);
+    callback copy-magnet(string);
+    callback toggle-favorite(string);
+    callback remove-favorite(string);
+    callback clear-history();
+}

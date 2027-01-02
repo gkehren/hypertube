@@ -1,30 +1,200 @@
-import { ListView, VerticalBox } from "std-widgets.slint";
-import { ThemeTokens } from "../theme.slint";
-import { SearchResultRow } from "../search-types.slint";
-import { SearchResultListRow } from "search-result-row.slint";
+import { ListView } from "std-widgets.slint";
+import { SearchSort } from "../enums.slint";
+import { SearchResultRow } from "../types.slint";
+import { Tokens } from "../theme.slint";
+import { SearchStore } from "../state/search.slint";
+import { Icon, Icons } from "icon.slint";
+import { ActionButton, IconButton, KeyActivation } from "buttons.slint";
+import { Divider } from "common.slint";
 
-export component SearchResultList inherits Rectangle {
-	in property <[SearchResultRow]> rows: [];
-	in property <bool> favorite-mode: false;
-	in property <string> empty-message: "No results";
-	in-out property <string> selected-id;
-	callback select(string);
-	callback toggle-favorite(string);
-	callback remove-favorite(string);
-	callback add(string);
-	VerticalBox {
-		ListView {
-			accessible-role: list;
-			accessible-label: root.favorite-mode ? "Favorite search results" : "Search results";
-			accessible-item-count: root.rows.length;
-			for result in root.rows: SearchResultListRow {
-				result: result; selected: result.id == root.selected-id; favorite-mode: root.favorite-mode;
-				select(id) => { root.selected-id = id; root.select(id); }
-				toggle-favorite(id) => { root.toggle-favorite(id); }
-				remove-favorite(id) => { root.remove-favorite(id); }
-				add(id) => { root.add(id); }
-			}
-		}
-		if (root.rows.length == 0): Text { text: root.empty-message; color: ThemeTokens.muted-foreground; horizontal-alignment: center; }
-	}
+component Cell inherits Text {
+    color: Tokens.colors.foreground;
+    font-size: Tokens.font-secondary;
+    horizontal-alignment: right;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+component HeaderCell inherits Rectangle {
+    in property <string> text;
+    in property <SearchSort> field;
+    in property <bool> trailing: true;
+    in property <bool> sortable: true;
+    property <bool> active: root.sortable && SearchStore.sort == root.field;
+
+    accessible-role: button;
+    accessible-label: "Sort by " + root.text;
+    accessible-enabled: root.sortable;
+    accessible-action-default => { if (root.sortable) { SearchStore.sort-by(root.field); } }
+
+    HorizontalLayout {
+        alignment: root.trailing ? end : start;
+        spacing: 3px;
+        Text {
+            text: root.text;
+            color: root.active || touch.has-hover ? Tokens.colors.foreground : Tokens.colors.muted;
+            font-size: Tokens.font-secondary;
+            font-weight: root.active ? 600 : 400;
+            vertical-alignment: center;
+        }
+        if (root.active): VerticalLayout {
+            alignment: center;
+            Icon {
+                glyph: SearchStore.sort-ascending ? Icons.sort-up : Icons.sort-down;
+                size: 11px;
+                ink: Tokens.colors.foreground;
+            }
+        }
+    }
+    touch := TouchArea {
+        enabled: root.sortable;
+        clicked => { SearchStore.sort-by(root.field); }
+    }
+    KeyActivation {
+        enabled: root.sortable;
+        activated => { SearchStore.sort-by(root.field); }
+    }
+}
+
+component ResultView inherits Rectangle {
+    in property <SearchResultRow> result;
+    in property <bool> show-published;
+    in property <bool> show-leechers;
+    callback bookmark();
+
+    height: Tokens.row-height;
+    background: touch.has-hover ? Tokens.colors.hover : transparent;
+    accessible-role: list-item;
+    accessible-label: root.result.name + ", " + root.result.size-label + ", " + root.result.seeders-label + " seeders"
+        + (root.result.added ? ", added" : "");
+    accessible-action-default => { if (root.result.magnet-available && !root.result.added) { SearchStore.add(root.result.id); } }
+
+    touch := TouchArea {
+        double-clicked => { if (root.result.magnet-available) { SearchStore.add(root.result.id); } }
+    }
+
+    HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 16px;
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            alignment: center;
+            spacing: 1px;
+            Text {
+                text: root.result.name;
+                color: Tokens.colors.foreground;
+                font-size: Tokens.font-base;
+                font-weight: 500;
+                overflow: elide;
+            }
+            if (root.result.category != ""): Text {
+                text: root.result.category;
+                color: Tokens.colors.muted;
+                font-size: Tokens.font-small;
+                overflow: elide;
+            }
+        }
+        Cell { width: 76px; text: root.result.size-label; }
+        Cell {
+            width: 64px;
+            text: root.result.seeders-label;
+            color: root.result.seeders-label == "0" ? Tokens.colors.muted : Tokens.colors.upload;
+        }
+        if (root.show-leechers): Cell { width: 64px; text: root.result.leechers-label; }
+        if (root.show-published): Cell { width: 84px; text: root.result.published-label; color: Tokens.colors.muted; }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 2px;
+                IconButton {
+                    label: "Copy magnet link";
+                    glyph: Icons.link;
+                    enabled: root.result.magnet-available;
+                    clicked => { SearchStore.copy-magnet(root.result.id); }
+                }
+                IconButton {
+                    label: root.result.favorite ? "Remove from saved" : "Save for later";
+                    glyph: Icons.bookmark;
+                    checked: root.result.favorite;
+                    filled: root.result.favorite;
+                    clicked => { root.bookmark(); }
+                }
+            }
+        }
+        VerticalLayout {
+            width: 84px;
+            alignment: center;
+            if (root.result.added): HorizontalLayout {
+                alignment: center;
+                spacing: 5px;
+                VerticalLayout {
+                    alignment: center;
+                    Icon { glyph: Icons.check; size: 13px; ink: Tokens.colors.upload; }
+                }
+                Text {
+                    text: "Added";
+                    color: Tokens.colors.muted;
+                    font-size: Tokens.font-secondary;
+                    vertical-alignment: center;
+                }
+            }
+            if (!root.result.added): ActionButton {
+                height: 28px;
+                text: "Add";
+                glyph: Icons.plus;
+                enabled: root.result.magnet-available;
+                clicked => { SearchStore.add(root.result.id); }
+            }
+        }
+    }
+}
+
+export component SearchResultList inherits VerticalLayout {
+    in property <[SearchResultRow]> rows: [];
+    in property <bool> sortable: true;
+    in property <bool> can-load-more: false;
+    in property <bool> loading: false;
+    callback bookmark(string);
+    callback load-more();
+
+    property <bool> show-published: root.width >= 680px;
+    property <bool> show-leechers: root.width >= 600px;
+
+    HorizontalLayout {
+        height: 30px;
+        vertical-stretch: 0;
+        padding-left: 20px;
+        padding-right: 16px;
+        spacing: 12px;
+        HeaderCell { horizontal-stretch: 1; min-width: 0px; text: "Name"; field: SearchSort.name; trailing: false; sortable: root.sortable; }
+        HeaderCell { width: 76px; text: "Size"; field: SearchSort.size; sortable: root.sortable; }
+        HeaderCell { width: 64px; text: "Seeders"; field: SearchSort.seeders; sortable: root.sortable; }
+        if (root.show-leechers): HeaderCell { width: 64px; text: "Leechers"; field: SearchSort.leechers; sortable: root.sortable; }
+        if (root.show-published): HeaderCell { width: 84px; text: "Published"; field: SearchSort.published; sortable: root.sortable; }
+        Rectangle { width: 66px; }
+        Rectangle { width: 84px; }
+    }
+    Divider { }
+    ListView {
+        vertical-stretch: 1;
+        accessible-role: list;
+        accessible-label: "Results";
+        for row in root.rows: ResultView {
+            result: row;
+            show-published: root.show-published;
+            show-leechers: root.show-leechers;
+            bookmark => { root.bookmark(row.id); }
+        }
+    }
+    if (root.can-load-more): HorizontalLayout {
+        padding: 10px;
+        alignment: center;
+        ActionButton {
+            text: root.loading ? "Loading…" : "Load more results";
+            enabled: !root.loading;
+            clicked => { root.load-more(); }
+        }
+    }
 }

@@ -12,7 +12,9 @@ enum class TorrentUiState
 	Seeding,
 	Completed,
 	Paused,
-	Other
+	Other,
+	// Stopped by the queue limits, and started again without the user.
+	Queued
 };
 
 struct TorrentRowDto
@@ -27,7 +29,11 @@ struct TorrentRowDto
 	std::string peersLabel;
 	std::string seedsLabel;
 	std::string etaLabel;
+	std::string ratioLabel;
+	// One sentence about what the torrent is doing, or why it failed.
+	std::string statusText;
 	float progress = 0.0f;
+	double ratio = 0.0;
 	std::int64_t sizeBytes = 0;
 	std::int64_t downloadRateBytes = 0;
 	std::int64_t uploadRateBytes = 0;
@@ -36,6 +42,7 @@ struct TorrentRowDto
 	int peers = 0;
 	int seeds = 0;
 	bool paused = false;
+	bool selected = false;
 	bool active = false;
 	bool error = false;
 	bool finished = false;
@@ -49,6 +56,22 @@ struct CategoryDto
 	int id = 0;
 	std::string label;
 	int count = 0;
+};
+
+struct FactDto
+{
+	std::string label;
+	std::string value;
+	bool copyable = false;
+};
+
+struct TorrentOverviewDto
+{
+	// Completed share of consecutive piece ranges, from 0 to 255.
+	std::vector<std::uint8_t> pieceMap;
+	std::string piecesLabel;
+	std::vector<FactDto> transfer;
+	std::vector<FactDto> torrent;
 };
 
 struct TorrentGeneralDetailsDto
@@ -89,13 +112,28 @@ struct TorrentPeerRowDto
 	std::string flags;
 	std::string downloadSpeedLabel;
 	std::string uploadSpeedLabel;
+	std::string progressLabel;
+	int downloadSpeed = 0;
+	int uploadSpeed = 0;
+};
+
+enum class TrackerUiState
+{
+	NotContacted,
+	Updating,
+	Working,
+	Failed
 };
 
 struct TorrentTrackerRowDto
 {
 	std::string url;
 	std::string statusLabel;
-	bool verified = false;
+	TrackerUiState state = TrackerUiState::NotContacted;
+	// Empty when the tracker did not report them.
+	std::string seedsLabel;
+	std::string peersLabel;
+	std::string nextAnnounceLabel;
 };
 
 enum class DetailsState
@@ -135,7 +173,10 @@ struct SearchResultDto
 	int seeders = 0;
 	int leechers = 0;
 	int completed = 0;
+	std::int64_t createdUnix = 0;
 	bool favorite = false;
+	// Already in the torrent list.
+	bool added = false;
 };
 
 struct LogRowDto

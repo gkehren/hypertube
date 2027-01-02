@@ -4,6 +4,7 @@
 #include "utils/TorrentIdentity.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <filesystem>
 
 namespace Presentation
@@ -118,14 +119,117 @@ TorrentDetailsDto TorrentDetailsPresenter::buildSection(DetailsTab tab)
 		row.previewable = Utils::SystemUtils::isPreviewableFile(file.name);
 		result.files.push_back(std::move(row));
 	}
+	const auto rateLabel = [](int rate) { return rate > 0 ? UiFormatters::formatRate(rate) : std::string(); };
 	for (const auto &peer : snapshot->peers)
 	{
-		result.peers.push_back({peer.address, peer.client, peer.flags,
-			UiFormatters::formatRate(peer.downloadSpeed), UiFormatters::formatRate(peer.uploadSpeed)});
+		result.peers.push_back({peer.address, peer.client, peer.flags, rateLabel(peer.downloadSpeed),
+			rateLabel(peer.uploadSpeed), std::to_string(static_cast<int>(std::clamp(peer.progress, 0.0f, 1.0f) * 100.0f)) + "%",
+			peer.downloadSpeed, peer.uploadSpeed});
 	}
+	// The peers that matter most come first.
+	std::stable_sort(result.peers.begin(), result.peers.end(), [](const TorrentPeerRowDto &left, const TorrentPeerRowDto &right)
+	{
+		return left.downloadSpeed + left.uploadSpeed > right.downloadSpeed + right.uploadSpeed;
+	});
 	for (const auto &tracker : snapshot->trackers)
-		result.trackers.push_back({tracker.url, tracker.verified ? "Verified" : "Not Verified", tracker.verified});
+		result.trackers.push_back(toRow(tracker));
 	return result;
+}
+
+TorrentTrackerRowDto TorrentDetailsPresenter::toRow(const TorrentTrackerSnapshot &tracker)
+{
+	TorrentTrackerRowDto row;
+	row.url = tracker.url;
+	switch (tracker.state)
+	{
+	case TorrentTrackerState::NotContacted:
+		row.state = TrackerUiState::NotContacted;
+		row.statusLabel = "Not contacted yet";
+		break;
+	case TorrentTrackerState::Updating:
+		row.state = TrackerUiState::Updating;
+		row.statusLabel = "Asking for peers";
+		break;
+	case TorrentTrackerState::Working:
+		row.state = TrackerUiState::Working;
+		row.statusLabel = "Working";
+		break;
+	case TorrentTrackerState::Failed:
+		row.state = TrackerUiState::Failed;
+		row.statusLabel = "Failed";
+		break;
+	}
+	if (!tracker.message.empty())
+		row.statusLabel += ": " + tracker.message;
+	const auto countLabel = [](int count) { return count < 0 ? std::string("–") : std::to_string(count); };
+	row.seedsLabel = countLabel(tracker.seeds);
+	row.peersLabel = countLabel(tracker.peers);
+	row.nextAnnounceLabel = tracker.nextAnnounceSeconds < 0 ? "–" : UiFormatters::formatDuration(tracker.nextAnnounceSeconds);
+	return row;
+}
+
+std::optional<TorrentOverviewDto> TorrentDetailsPresenter::buildOverview()
+{
+	if (!selectedTorrent_)
+		return std::nullopt;
+	const auto status = torrentManager.getCachedStatus(*selectedTorrent_);
+	if (!status)
+		return std::nullopt;
+	torrentManager.requestDetailsRefresh(*selectedTorrent_, TorrentDetailSection::Overview);
+	const auto snapshot = torrentManager.getDetailsSnapshot(*selectedTorrent_, TorrentDetailSection::Overview);
+
+	const auto add = [](std::vector<FactDto> &facts, const char *label, std::string value, bool copyable = false)
+	{
+		if (!value.empty())
+			facts.push_back({label, std::move(value), copyable});
+	};
+	const auto connected = [](int count, int known)
+	{
+		return known > count ? std::to_string(count) + " of " + std::to_string(known) : std::to_string(count);
+	};
+	const bool active = status->download_payload_rate > 0 || status->upload_payload_rate > 0;
+	TorrentOverviewDto overview;
+	add(overview.transfer, "Downloaded", UiFormatters::formatBytes(status->total_wanted_done) + " of "
+		+ UiFormatters::formatBytes(status->total_wanted));
+	add(overview.transfer, "Uploaded", UiFormatters::formatBytes(status->all_time_upload));
+	add(overview.transfer, "Ratio", UiFormatters::formatShareRatio(TorrentManager::shareRatio(*status)));
+	if (active)
+		add(overview.transfer, "Speed", "↓ " + UiFormatters::formatRate(status->download_payload_rate)
+			+ "  ↑ " + UiFormatters::formatRate(status->upload_payload_rate));
+	if (status->state == lt::torrent_status::downloading && status->download_payload_rate > 0)
+		add(overview.transfer, "Time left", UiFormatters::formatEta(
+			std::max<std::int64_t>(0, status->total_wanted - status->total_wanted_done) / status->download_payload_rate));
+	add(overview.transfer, "Seeds", connected(status->num_seeds, status->list_seeds));
+	add(overview.transfer, "Peers", connected(status->num_peers, status->list_peers));
+
+	add(overview.torrent, "Folder", status->save_path, true);
+	if (snapshot && snapshot->state == TorrentDetailState::Ready)
+	{
+		const auto &details = snapshot->overview;
+		overview.pieceMap = details.pieceMap;
+		if (details.pieceCount > 0)
+		{
+			overview.piecesLabel = std::to_string(details.completedPieces) + " of " + std::to_string(details.pieceCount)
+				+ " pieces of " + UiFormatters::formatBytes(details.pieceLength);
+			if (!status->is_finished && details.availability >= 0.0f)
+			{
+				char copies[32]{};
+				std::snprintf(copies, sizeof(copies), "%.2f", details.availability);
+				add(overview.transfer, "Copies found", copies);
+			}
+		}
+		add(overview.torrent, "Added", UiFormatters::formatDateTime(details.addedTime));
+		add(overview.torrent, "Completed", UiFormatters::formatDateTime(details.completedTime));
+		if (details.activeSeconds > 0)
+			add(overview.torrent, "Active for", UiFormatters::formatDuration(details.activeSeconds));
+		if (details.isPrivate)
+			add(overview.torrent, "Private", "Yes, peers come from its trackers only");
+		add(overview.torrent, "Comment", details.comment);
+	}
+	const auto &hash = *selectedTorrent_;
+	add(overview.torrent, "Info hash", hash.has_v1() ? Utils::TorrentIdentity::digestHex(hash.v1)
+		: Utils::TorrentIdentity::digestHex(hash.v2), true);
+	return overview;
 }
 
 std::optional<TorrentSettingsDto> TorrentDetailsPresenter::buildSettings() const
@@ -144,6 +248,27 @@ Result TorrentDetailsPresenter::setFilePriority(int fileIndex, int priority)
 	if (!selectedTorrent_)
 		return Result::Failure("No torrent is selected", ResultCode::NotFound);
 	return torrentManager.setFilePriority(*selectedTorrent_, fileIndex, priority);
+}
+
+Result TorrentDetailsPresenter::setAllFilePriorities(int priority)
+{
+	if (!selectedTorrent_)
+		return Result::Failure("No torrent is selected", ResultCode::NotFound);
+	return torrentManager.setAllFilePriorities(*selectedTorrent_, priority);
+}
+
+Result TorrentDetailsPresenter::addTracker(const std::string &url)
+{
+	if (!selectedTorrent_)
+		return Result::Failure("No torrent is selected", ResultCode::NotFound);
+	return torrentManager.addTracker(*selectedTorrent_, url);
+}
+
+Result TorrentDetailsPresenter::removeTracker(const std::string &url)
+{
+	if (!selectedTorrent_)
+		return Result::Failure("No torrent is selected", ResultCode::NotFound);
+	return torrentManager.removeTracker(*selectedTorrent_, url);
 }
 
 Result TorrentDetailsPresenter::setSpeedLimits(int downloadBytesPerSecond, int uploadBytesPerSecond)
@@ -206,7 +331,11 @@ Result TorrentDetailsPresenter::previewLargestMediaFile()
 		return Result::Failure("No torrent is selected", ResultCode::NotFound);
 	const auto snapshot = torrentManager.getDetailsSnapshot(*selectedTorrent_, TorrentDetailSection::Files);
 	if (!snapshot || snapshot->state != TorrentDetailState::Ready)
-		return Result::Failure("File details are not available", ResultCode::Unavailable, true);
+	{
+		// The Files tab may never have been opened. The caller tries again.
+		torrentManager.requestDetailsRefresh(*selectedTorrent_, TorrentDetailSection::Files);
+		return Result::Failure("The list of files is not available yet", ResultCode::Unavailable, true);
+	}
 	const TorrentFileSnapshot *largest = nullptr;
 	for (const auto &file : snapshot->files)
 	{

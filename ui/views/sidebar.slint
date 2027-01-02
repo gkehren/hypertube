@@ -1,0 +1,248 @@
+import { ScrollView } from "std-widgets.slint";
+import { AppTab, TorrentCategory } from "../enums.slint";
+import { CategoryRow } from "../types.slint";
+import { Tokens } from "../theme.slint";
+import { AppState, TransferStore } from "../state/app.slint";
+import { TorrentStore } from "../state/torrents.slint";
+import { Icon, Icons } from "../components/icon.slint";
+import { FocusRing } from "../components/buttons.slint";
+
+component SidebarItem inherits Rectangle {
+    in property <string> text;
+    in property <string> glyph;
+    in property <string> trailing;
+    in property <bool> current: false;
+    in property <bool> nested: false;
+    in property <bool> compact: false;
+    callback clicked();
+
+    height: root.nested ? 28px : 34px;
+    vertical-stretch: 0;
+    border-radius: Tokens.radius;
+    background: root.current ? Tokens.colors.selection : touch.has-hover ? Tokens.colors.hover : transparent;
+    forward-focus: scope;
+
+    accessible-role: button;
+    accessible-label: root.trailing == "" ? root.text : root.text + ", " + root.trailing;
+    accessible-checkable: true;
+    accessible-checked: root.current;
+    accessible-action-default => { root.clicked(); }
+
+    HorizontalLayout {
+        padding-left: root.compact ? 0px : root.nested ? 35px : 10px;
+        padding-right: root.compact ? 0px : 10px;
+        spacing: 9px;
+        alignment: root.compact ? center : stretch;
+        if (!root.nested): VerticalLayout {
+            alignment: center;
+            Icon {
+                glyph: root.glyph;
+                ink: root.current ? Tokens.colors.foreground : Tokens.colors.muted;
+            }
+        }
+        if (!root.compact): Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.text;
+            color: root.current || !root.nested ? Tokens.colors.foreground : Tokens.colors.muted;
+            font-size: root.nested ? Tokens.font-secondary : Tokens.font-base;
+            font-weight: root.current ? 600 : root.nested ? 400 : 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if (!root.compact && root.trailing != ""): Text {
+            text: root.trailing;
+            color: Tokens.colors.muted;
+            font-size: Tokens.font-small;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea { clicked => { root.clicked(); } }
+
+    scope := FocusScope {
+        focus-on-click: false;
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    FocusRing { active: scope.has-focus; }
+
+    if (root.compact): Rectangle {
+        Tooltip { text: @markdown("\{root.text}"); }
+    }
+}
+
+// The last minute of traffic, download over upload.
+component TrafficGraph inherits Rectangle {
+    height: 120px;
+    vertical-stretch: 0;
+    accessible-role: image;
+    accessible-label: "Traffic of the last minute, download " + TransferStore.download-rate + ", upload " + TransferStore.upload-rate;
+
+    VerticalLayout {
+        padding: 12px;
+        padding-top: 10px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 5px;
+            VerticalLayout {
+                alignment: center;
+                Icon { glyph: Icons.sort-down; size: 12px; ink: Tokens.colors.download; }
+            }
+            Text {
+                text: TransferStore.download-rate;
+                color: Tokens.colors.foreground;
+                font-size: Tokens.font-secondary;
+                font-weight: 600;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            VerticalLayout {
+                alignment: center;
+                Icon { glyph: Icons.sort-up; size: 12px; ink: Tokens.colors.upload; }
+            }
+            Text {
+                text: TransferStore.upload-rate;
+                color: Tokens.colors.foreground;
+                font-size: Tokens.font-secondary;
+                font-weight: 600;
+            }
+        }
+        graph := Rectangle {
+            clip: true;
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Tokens.colors.border;
+            }
+            changed width => { TransferStore.graph-width = self.width; }
+            changed height => { TransferStore.graph-height = self.height; }
+            init => {
+                TransferStore.graph-width = self.width;
+                TransferStore.graph-height = self.height;
+            }
+            if (TransferStore.download-curve != ""): Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: self.width / 1px;
+                viewbox-height: self.height / 1px;
+                commands: TransferStore.download-curve + " V" + self.height / 1px + " H0 Z";
+                fill: Tokens.colors.download.with-alpha(0.22);
+            }
+            if (TransferStore.download-curve != ""): Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: self.width / 1px;
+                viewbox-height: self.height / 1px;
+                commands: TransferStore.download-curve;
+                stroke: Tokens.colors.download;
+                stroke-width: 1.5px;
+                stroke-line-join: round;
+            }
+            if (TransferStore.upload-curve != ""): Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: self.width / 1px;
+                viewbox-height: self.height / 1px;
+                commands: TransferStore.upload-curve;
+                stroke: Tokens.colors.upload;
+                stroke-width: 1.5px;
+                stroke-line-join: round;
+            }
+        }
+        HorizontalLayout {
+            Text {
+                horizontal-stretch: 1;
+                text: "Last minute";
+                color: Tokens.colors.muted;
+                font-size: Tokens.font-small;
+            }
+            Text {
+                text: TransferStore.curve-peak == "" ? "" : "Peak " + TransferStore.curve-peak;
+                color: Tokens.colors.muted;
+                font-size: Tokens.font-small;
+            }
+        }
+    }
+}
+
+export component Sidebar inherits Rectangle {
+    property <bool> compact: AppState.sidebar-collapsed;
+
+    background: Tokens.colors.sidebar;
+    accessible-role: navigation;
+    accessible-label: "Main sections";
+
+    VerticalLayout {
+        ScrollView {
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: always-off;
+            VerticalLayout {
+                padding: 8px;
+                spacing: 2px;
+                alignment: start;
+                SidebarItem {
+                    text: "Torrents";
+                    glyph: Icons.download;
+                    compact: root.compact;
+                    current: AppState.active-tab == AppTab.torrents
+                        && (root.compact || TorrentStore.category == TorrentCategory.all);
+                    trailing: TorrentStore.total;
+                    clicked => {
+                        TorrentStore.set-category(TorrentCategory.all);
+                        AppState.navigate(AppTab.torrents);
+                    }
+                }
+                // The first category is every torrent, which is the item above.
+                for category[index] in TorrentStore.categories: VerticalLayout {
+                    if (index > 0 && !root.compact): SidebarItem {
+                        text: category.label;
+                        nested: true;
+                        trailing: category.count == 0 ? "" : category.count;
+                        current: AppState.active-tab == AppTab.torrents && TorrentStore.category == category.filter;
+                        clicked => {
+                            TorrentStore.set-category(category.filter);
+                            AppState.navigate(AppTab.torrents);
+                        }
+                    }
+                }
+                SidebarItem {
+                    text: "Search";
+                    glyph: Icons.search;
+                    compact: root.compact;
+                    current: AppState.active-tab == AppTab.search;
+                    clicked => { AppState.navigate(AppTab.search); }
+                }
+                SidebarItem {
+                    text: "Saved";
+                    glyph: Icons.bookmark;
+                    compact: root.compact;
+                    current: AppState.active-tab == AppTab.favorites;
+                    clicked => { AppState.navigate(AppTab.favorites); }
+                }
+                SidebarItem {
+                    text: "Log";
+                    glyph: Icons.activity;
+                    compact: root.compact;
+                    current: AppState.active-tab == AppTab.logs;
+                    clicked => { AppState.navigate(AppTab.logs); }
+                }
+                SidebarItem {
+                    text: "Preferences";
+                    glyph: Icons.sliders;
+                    compact: root.compact;
+                    current: AppState.active-tab == AppTab.preferences;
+                    clicked => { AppState.navigate(AppTab.preferences); }
+                }
+            }
+        }
+        if (!root.compact): TrafficGraph { }
+    }
+}

@@ -71,7 +71,14 @@ TEST_F(LoggerTest, FormatAndExportDiagnostics)
 
 	std::ifstream file(exportPath);
 	std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-	EXPECT_EQ(content, formatted);
+	// Each report carries its own time, and the second can change in between.
+	const auto withoutTime = [](std::string report) {
+		const auto begin = report.find("Report Timestamp:");
+		if (begin != std::string::npos)
+			report.erase(begin, report.find('\n', begin) - begin);
+		return report;
+	};
+	EXPECT_EQ(withoutTime(content), withoutTime(formatted));
 }
 
 TEST_F(LoggerTest, RedactsSensitiveDataInDiagnosticsReport)
